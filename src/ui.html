@@ -157,15 +157,15 @@ footer .sp{flex:1}
 <div class="sub">图片、扫描件、PDF 里的文字，改完和原图融为一体。只改你选中的字，图标、小字、背景像素不动；新字在原图里有同字时直接拼原字，没有才自动匹配字体、字号、颜色、粗细和模糊。</div>
 <div class="cards">
 <button class="card" id="cardOpen"><b>打开图片 / PDF</b><span>JPG、PNG、WebP、BMP、GIF、TIFF、TGA 等，PDF 多页预览改字后导出。</span></button>
-<button class="card" id="cardEdit"><b>继续编辑</b><span>拖框选字，填原文字和新文字，一键替换，可撤销。</span></button>
+<button class="card" id="cardEdit"><b>继续编辑</b><span>拖框选字，软件自动识别原文字，只填新文字，一键替换，可撤销。</span></button>
 <button class="card" id="cardHelp"><b>使用方法</b><span>三步：打开 → 框选 → 输入新字。用户不用选字体。</span></button>
 </div>
 <div style="margin:0 0 18px"><button class="primary" id="startBtn" style="padding:9px 22px;font-size:14px">开始使用</button> <span style="font-size:12px;color:#71717a">之后启动直接进编辑页，欢迎页可从左侧栏重开</span></div>
 <div class="steps" id="helpBox">
 <b>1. 打开</b> 图片或 PDF（也可把文件拖进窗口）<br>
-<b>2. 拖框</b> 选中要改的那一行字，填「原文字」和「新文字」<br>
+<b>2. 拖框</b> 选中要改的那一行字，软件自动识别原文字，只填「新文字」<br>
 <b>3. 替换</b> 只改变化的字，其余像素不动；导出 PNG / JPG / PDF<br>
-<span style="color:#71717a">带签名的 PDF 修改后签名会被破坏并提示，不会保留看似有效的签名。OCR 需本机 tesseract，未装可手动框选。</span>
+<span style="color:#71717a">带签名的 PDF 修改后签名会被破坏并提示，不会保留看似有效的签名。原文字由内置 OCR 沿文字边缘逐像素分割、逐字识别，低置信会提示核对。</span>
 </div>
 </section>
 
@@ -178,10 +178,10 @@ footer .sp{flex:1}
 <h3>文字替换</h3>
 <div id="warn" role="alert"></div>
 <div id="pagesWrap" style="display:none"><label>PDF 页</label><div id="pages"></div></div>
-<div><label for="orig">原文字（框里现在的字，填了更准）</label><input type="text" id="orig" placeholder="例如：入口标识"></div>
-<div><label for="text">新文字</label><input type="text" id="text" placeholder="例如：发光招牌"></div>
+<div><label for="orig">原文字（框选后自动识别，可修正）</label><input type="text" id="orig" placeholder="框选后自动识别"></div>
+<div><label for="text">新文字</label><input type="text" id="text" placeholder="例如：新文字"></div>
 <button id="apply" class="primary" disabled>替换文字</button>
-<div class="row"><button id="undo" disabled>撤销</button><button id="ocrBtn" disabled>OCR 识别</button></div>
+<div class="row"><button id="undo" disabled>撤销</button><button id="ocrBtn" disabled>重新识别原文字</button></div>
 <div><label>像素级放大（800%-1600% 最近邻不模糊）</label>
 <div class="zoomrow"><button id="zoomOut" title="Ctrl+-">−</button><span id="zoomPct">适应</span><button id="zoomIn" title="Ctrl++">+</button>
 <button id="zoomFit" title="Ctrl+0">适应</button><button id="zoom800">800%</button><button id="zoom1600">1600%</button></div>
@@ -370,8 +370,22 @@ cv.onmousedown=e=>{drag=pos(e);};
 cv.onmousemove=e=>{if(!drag)return;const p=pos(e);
   box={x:Math.min(drag.x,p.x),y:Math.min(drag.y,p.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)};
   drawSel();$('apply').disabled=!(box.w>3&&box.h>3&&$('text').value);};
-window.addEventListener('mouseup',()=>{if(drag&&box&&box.w>3){sel.classList.remove('pulse');void sel.offsetWidth;sel.classList.add('pulse');
-  msg('已框选 '+Math.round(box.w)+' × '+Math.round(box.h)+'，填新文字后替换');}drag=null;});
+window.addEventListener('mouseup',()=>{if(drag&&box&&box.w>3&&box.h>3){sel.classList.remove('pulse');void sel.offsetWidth;sel.classList.add('pulse');
+  autoOcr();}drag=null;});
+async function autoOcr(){
+  if(!box||!curB64)return;
+  msg('自动识别原文字中…');
+  try{
+    const d=await api('/api/ocr-line',{image:curB64,x:Math.round(box.x),y:Math.round(box.y),
+      w:Math.round(box.w),h:Math.round(box.h),accel:accelMode,quality:effectiveQuality});
+    if(d.error){msg('自动识别失败：'+d.error+'，可手动填原文字','err');return;}
+    $('orig').value=d.text||'';
+    const pct=Math.round((d.conf||0)*100);
+    if(d.text&&d.conf>=0.75&&!d.note)msg('已识别原文字「'+d.text+'」（置信 '+pct+'%），填新文字后替换','ok');
+    else msg('识别原文字「'+(d.text||'空')+'」（置信 '+pct+'%）'+(d.note?'，'+d.note:'，请核对后再替换'),'err');
+    $('apply').disabled=!(box&&box.w>3&&$('text').value);
+  }catch(e){msg('自动识别失败，可手动填原文字','err');}
+}
 $('text').oninput=()=>{$('apply').disabled=!(box&&box.w>3&&$('text').value);};
 $('text').onkeydown=e=>{if(e.key==='Enter'&&!$('apply').disabled)$('apply').click();};
 $('apply').onclick=async()=>{
@@ -401,21 +415,7 @@ $('apply').onclick=async()=>{
 };
 $('undo').onclick=()=>{if(history.length){show(history.pop());$('undo').disabled=!history.length;
   if(pdfB64)pageCache[curPage]=curB64;msg('已撤销');toast('已撤销');}};
-$('ocrBtn').onclick=async()=>{
-  const btn=$('ocrBtn');btn.classList.add('loading');busy(true);msg('OCR 识别中…');
-  try{
-    const d=await api('/api/ocr',{image:curB64});
-    if(d.error){msg(d.error,'err');toast(d.error,true);return;}
-    msg('识别到 '+d.words.length+' 个词，点一个选中');
-    const w=$('words');w.innerHTML='';
-    d.words.forEach((word,i)=>{const b=document.createElement('button');
-      b.textContent=word.text+'  ('+word.conf+'%)';b.style.animationDelay=(i*30)+'ms';
-      b.onclick=()=>{box=word;$('orig').value=word.text;drawSel();
-        sel.classList.remove('pulse');void sel.offsetWidth;sel.classList.add('pulse');
-        $('apply').disabled=!$('text').value;};
-      w.appendChild(b);});
-  }finally{busy(false);btn.classList.remove('loading');}
-};
+$('ocrBtn').onclick=()=>{if(box)autoOcr();else msg('先拖框选中一行字','err');};
 function download(href,name){const a=document.createElement('a');a.href=href;a.download=name;a.click();}
 async function exportAs(fmt){
   if(!curB64){toast('先打开图片或 PDF',true);return;}

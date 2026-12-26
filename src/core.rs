@@ -9,6 +9,8 @@ use std::net::TcpListener;
 use std::sync::Arc;
 #[path = "gpu.rs"]
 pub mod gpu;
+#[path = "ocr.rs"]
+pub mod ocr;
 
 pub type Img = ImageBuffer<Rgba<u8>, Vec<u8>>;
 
@@ -84,7 +86,7 @@ pub struct Params {
     pub alpha_erode: Option<f32>, pub alpha_gamma: Option<f32>, pub alpha_gain: Option<f32>,
     /// 加速方式 auto|gpu|cpu。GPU 路径预留: ONNX Runtime DirectML(Windows优先)
     /// /CUDA/WebGPU 执行 LaMa 擦字 FP16/INT8 轻量模型;无模型/无GPU 时 CPU 算法照常。
-    /// 设计门槛(Noah 定): 内存最低 4GB,GPU 加速档显存最低 2GB;
+    /// 设计门槛: 内存最低 4GB,GPU 加速档显存最低 2GB;
     /// 模型量化目标 INT8 约50-100MB/FP16 约100-200MB,分块推理控制在2GB显存内,
     /// 图片工作集与撤销/缓存(上限按256MB设计)在4GB内存内(均为预算估算,非实测)。
     pub accel: String,
@@ -272,7 +274,7 @@ pub fn sample_bg_model(img: &Img, b: BBox) -> BgModel {
         // 白牌背景采成橙/暗色,整行墨迹框随之爆掉。背景在框内占多数,
         // 先取框内主导色簇(量化16)为种子,占比太低才回退条带中位。
         // 边框加权: 发光字紧框内白辉光可占多数,纯看框内主导色会把
-        // 背景采成字色(发光吊牌翻车)。背景必在框边/角出现,边框像素
+        // 背景采成字色(招牌吊牌翻车)。背景必在框边/角出现,边框像素
         // 权重x4,框内x1;白牌/截图白底边框亦为白,不受影响。
         let mut clusters: HashMap<(u8,u8,u8), (f32, Vec<[u8;3]>)> = HashMap::new();
         let mut inside_n = 0usize;
@@ -594,6 +596,70 @@ pub fn analyze_with(img: &Img, b: BBox, line: Option<([u8;3],&BgModel)>) -> (Sty
     }, mask)
 }
 
+/// 单字边缘吸附(PS 磁性套索的自动化): 逐像素按字色-背景色轴投影
+/// alpha,连通域聚类只取主字簇。框选面积过大含下行/小字/logo 时,
+/// 整格墨迹框会把它们全算进来(招牌首字糊到招牌、招牌出字被小字
+/// 撑大压低);吸附后字格只包目标字。发光字辉光桥连主行与小字,
+/// 低阈值连通域高度超方形先验时逐级抬阈值断桥(招牌 alpha0.65
+/// 主行 y691 h13 与小字 y704 分离)。返回主字簇墨迹框。
+pub fn snap_ink(img: &Img, cell: BBox, fg: [u8;3], bg_model: &BgModel) -> Option<BBox> {
+    let (bw,bh)=(cell.w.max(1) as usize, cell.h.max(1) as usize);
+    let axis=[fg[0] as f32-bg_model.color[0] as f32,
+              fg[1] as f32-bg_model.color[1] as f32,
+              fg[2] as f32-bg_model.color[2] as f32];
+    let denom=(axis[0]*axis[0]+axis[1]*axis[1]+axis[2]*axis[2]).max(1.0);
+    let mut alpha=vec![0f32;bw*bh];
+    for y in 0..bh { for x in 0..bw {
+        let (gx,gy)=(cell.x+x as i32,cell.y+y as i32);
+        if gx<0||gy<0||gx>=img.width() as i32||gy>=img.height() as i32 { continue; }
+        let p=px(img,gx,gy); let b=bg_model.at(gx,gy);
+        alpha[y*bw+x]=(((p[0] as f32-b[0] as f32)*axis[0]
+            +(p[1] as f32-b[1] as f32)*axis[1]
+            +(p[2] as f32-b[2] as f32)*axis[2])/denom).clamp(0.0,1.0);
+    }}
+    let mut fallback: Option<BBox>=None;
+    for thr in [0.42f32,0.55,0.68] {
+        // 8 连通域
+        let mut seen=vec![false;bw*bh];
+        let mut comps:Vec<(usize,BBox,f32)>=Vec::new(); // 面积,框,质心y
+        for start in 0..bw*bh {
+            if alpha[start]<=thr||seen[start] { continue; }
+            let mut stack=vec![start]; seen[start]=true;
+            let (mut n,mut x0,mut y0,mut x1,mut y1,mut sy)=(0usize,usize::MAX,usize::MAX,0usize,0usize,0f32);
+            while let Some(i)=stack.pop() {
+                let (x,y)=(i%bw,i/bw); n+=1; sy+=y as f32;
+                x0=x0.min(x);y0=y0.min(y);x1=x1.max(x);y1=y1.max(y);
+                for dy in -1i32..=1 { for dx in -1i32..=1 {
+                    let (nx,ny)=(x as i32+dx,y as i32+dy);
+                    if nx>=0&&ny>=0&&(nx as usize)<bw&&(ny as usize)<bh {
+                        let ni=ny as usize*bw+nx as usize;
+                        if alpha[ni]>thr&&!seen[ni] { seen[ni]=true; stack.push(ni); }
+                    }
+                }}
+            }
+            if n>=3 { comps.push((n,BBox{x:cell.x+x0 as i32,y:cell.y+y0 as i32,
+                w:(x1-x0+1) as i32,h:(y1-y0+1) as i32},sy/n as f32)); }
+        }
+        if comps.is_empty() { continue; }
+        // 按质心y聚类(多笔画字各部件质心接近;下行/logo质心远离)
+        comps.sort_by(|a,b| b.0.cmp(&a.0));
+        let seed_cy=comps[0].2;
+        let tol=(bh as f32*0.30).max(4.0);
+        let cluster:Vec<&(usize,BBox,f32)>=comps.iter()
+            .filter(|c| (c.2-seed_cy).abs()<=tol).collect();
+        let (mut x0,mut y0,mut x1,mut y1)=(i32::MAX,i32::MAX,i32::MIN,i32::MIN);
+        for c in &cluster {
+            x0=x0.min(c.1.x);y0=y0.min(c.1.y);
+            x1=x1.max(c.1.x+c.1.w-1);y1=y1.max(c.1.y+c.1.h-1);
+        }
+        let bb=BBox{x:x0,y:y0,w:x1-x0+1,h:y1-y0+1};
+        if fallback.is_none() { fallback=Some(bb); }
+        // 方形先验: 主字高不应远超字格宽;超了说明辉光桥连着下行,抬阈值
+        if bb.h as f32 <= cell.w as f32*1.02+1.0 { return Some(bb); }
+    }
+    fallback
+}
+
 pub fn dilate(mask: &[bool], w: usize, h: usize, r: i32) -> Vec<bool> {
     let mut out = vec![false; w * h];
     for y in 0..h as i32 { for x in 0..w as i32 {
@@ -792,7 +858,8 @@ pub fn erase_dilate(img: &mut Img, b: BBox, fg_mask: &[bool], dil_r: i32, line: 
             let p=px(img,gx,gy); let bg_at=est.bg_model.at(gx,gy);
             let t=((p[0] as f32-bg_at[0] as f32)*axis[0]+(p[1] as f32-bg_at[1] as f32)*axis[1]
                 +(p[2] as f32-bg_at[2] as f32)*axis[2])/denom;
-            if t>0.16 { expanded[y*w+x]=true; }
+            let thr=if lum(est.fg)>200.0&&lum(est.bg)<120.0 {0.08} else {0.16}; // 发光字辉光残留阈值更低,完全挡住原字
+            if t>thr { expanded[y*w+x]=true; }
         }}
     }
     let mut hole = dilate(&expanded, w, h, dil_r);
@@ -1269,7 +1336,7 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             .clamp(0.85, 1.35);
         let final_w = fw.min(fh * aspect * stretch_cap);
         // 实拍透视小字邻字宽高比可低至0.6,横压下限0.85会把新字压矮
-        // (发光字高10 vs邻18);小字放宽到0.62匹配透视,大字保持0.85
+        // (招牌出高10 vs邻18);小字放宽到0.62匹配透视,大字保持0.85
         // 宽字形(誠/麵)横压下限0.85会连带降高变小;大字放宽到0.72
         // 保字高对齐邻字,宁横压不矮一截(海报溢格/偏小根因之一)
         let squeeze_floor = if fh < 34.0 { 0.62 } else { 0.72 };
@@ -1313,16 +1380,16 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
     weight_shift(&mut mask, mw, mh, shift);
     // 柔边/辉光: 模糊半径按最终尺度折算,避免缩小后仍糊成一团
     let blur_r = p.blur.map(|v| if fit.is_some() && fit.unwrap().1 < 34.0
-        && lum(st.fg)>200.0 && lum(st.bg)<120.0 { v.max(1.05) } else { v }).unwrap_or_else(|| {
+        && lum(st.fg)>200.0 && lum(st.bg)<120.0 { v.max(0.45) } else { v }).unwrap_or_else(|| {
         let base = (st.softness * st.ink.h as f32 * 0.028).clamp(0.15, 0.65);
         // 小字辉光/模糊招牌: 新字重算法边缘更实,模糊下限抬高匹配邻字光晕
         if fit.is_some() && fit.unwrap().1 < 34.0 && lum(st.fg)>200.0 && lum(st.bg)<120.0 {
-            base.max(1.05) // 发光小字PSF: 邻字过曝连片,锐字一眼假(发光招牌)
+            base.max(0.45) // 发光小字PSF(1.05会把出字糊大一圈: 邻字过曝连片,锐字一眼假
         } else if fit.is_some() && fit.unwrap().1 < 30.0 { base.max(0.30) } else { base }
     }) * vscale.clamp(0.45, 1.15);
     let glow_amt = p.glow.unwrap_or_else(|| {
         // LED发光字: 亮字+暗底时采样辉光常被低估,新字边缘锐利无光晕
-        if lum(st.fg) > 200.0 && lum(st.bg) < 120.0 { st.glow.max(0.62) } else { st.glow }
+        if lum(st.fg) > 200.0 && lum(st.bg) < 120.0 { st.glow.max(0.30) } else { st.glow }
     });
     let mut glow_mask = mask.clone();
     if glow_amt > 0.03 { blur_f(&mut glow_mask, mw, mh,
@@ -1417,7 +1484,7 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             }
             // 发光字芯饱和: 邻字过曝连片,回填alpha峰值不足会显细显灰
             if glow_amt > 0.03 && fit.map_or(false,|(_,fh)| fh<34.0) {
-                a = 1.0 - (1.0-a).powf(1.9);
+                a = 1.0 - (1.0-a).powf(1.7);
             }
             let ga = if glow_amt > 0.03 { sample(&glow_mask, fx, fy) * glow_amt * 0.68 } else { 0.0 };
             let alpha = (a + ga * (1.0 - a)).clamp(0.0, 1.0) * p.opacity;
@@ -1451,6 +1518,9 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
     line: Option<([u8;3],&BgModel)>, target_center: Option<(f32,f32)>) -> Option<Report> {
     let (sst, _smask) = analyze_with(orig_img, src, line);
     let (dst_st, dst_mask) = analyze_with(img, dst, line);
+    // 硬边界快照: 字格外像素最后逐字节恢复,擦除膨胀/绘制外扩
+    // 一律不许影响下行/邻字(招牌招牌被糊根因)
+    let outside_snapshot = img.clone();
     if sst.ink.w < 2 || sst.ink.h < 3 || dst_st.ink.w < 2 { return None; } // 扫描小数字墨迹仅数像素,门槛过高拼字误判失败
     // alpha: 像素在 bg->fg 轴上的投影(红字/发光字都适用)
     let (sw, sh) = (src.w.max(1) as usize, src.h.max(1) as usize);
@@ -1530,7 +1600,7 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
     // 用背景色+局部纹理颗粒覆盖(只动目标格,不碰邻字)
     {
         let mut seed = 246813579u32;
-        // 只清目标格内: 扩到格外会擦伤下一行/邻字(拼字招牌体字被擦
+        // 只清目标格内: 扩到格外会擦伤下一行/邻字(招牌大健康体字被擦
         // 就是这处+4扩散)。残点靠格内清理+擦除膨胀解决,不越界。
         for dy in 0..dst.h { for dx in 0..dst.w {
             let (ix, iy) = (dst.x + dx, dst.y + dy);
@@ -1564,9 +1634,9 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
     let (scale_x, scale_y) = if (sy_raw-1.0).abs()>0.15 {
         let sy=sy_raw.clamp(0.75,1.35); (1.0/sy, 1.0/sy)
     } else { (1.0f32, 1.0f32) };
-    // 绘制范围: 目标格外扩 1px 为限,不进邻字/下一行
-    for iy in dst.y - 2..dst.y + dst.h + 1 {
-        for ix in dst.x - 3..dst.x + dst.w + 3 {
+    // 绘制范围: 只在目标字格内,不进邻字/下一行
+    for iy in dst.y..dst.y + dst.h {
+        for ix in dst.x..dst.x + dst.w {
             if ix < 0 || iy < 0 || ix >= img.width() as i32 || iy >= img.height() as i32 { continue; }
             let fx = src_cx + (ix as f32 + 0.5 - dst_cx) * scale_x - src.x as f32 - 0.5;
             let fy = src_cy + (iy as f32 + 0.5 - dst_cy) * scale_y - src.y as f32 - 0.5;
@@ -1595,6 +1665,15 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
                     .clamp(0.0, 255.0) as u8;
             }
             img.put_pixel(ix as u32, iy as u32, Rgba([c[0], c[1], c[2], 255]));
+        }
+    }
+    // 恢复字格外全部像素(擦除膨胀/红清越界在此兜底清零)
+    for iy in dst.y - 4..dst.y + dst.h + 4 {
+        for ix in dst.x - 4..dst.x + dst.w + 4 {
+            if ix >= dst.x && ix < dst.x + dst.w && iy >= dst.y && iy < dst.y + dst.h { continue; }
+            if ix < 0 || iy < 0 || ix >= img.width() as i32 || iy >= img.height() as i32 { continue; }
+            let p = *outside_snapshot.get_pixel(ix as u32, iy as u32);
+            img.put_pixel(ix as u32, iy as u32, p);
         }
     }
     Some(Report { style: dst_st.clone(), used_style: "原字拼字".into(), used_bold: dst_st.bold,
@@ -1793,7 +1872,7 @@ pub fn calibrate_line(img: &Img, cells: &[(BBox, char)], median_h: f32, allowed:
                 if l > 0.0 { 2.2 * l * l } else { 1.1 * l * l }
             };
             // 光晕超标重罚: blur 选满时像素 MSE 反而更低,但字边多一圈
-            // 灰色阴影(截图案例模式实测光晕比 0.42-0.56 vs 邻字 0.24)
+            // 灰色阴影(哨兵模式实测光晕比 0.42-0.56 vs 邻字 0.24)
             let halo_ratio = (rhalo * scale_a / thalo.max(1.0)).max(0.05);
             let halo_pen = 0.80 * (halo_ratio - 1.05).max(0.0).powi(2)
                 + 4.0 * (re - te).max(0.0).powi(2);
@@ -1997,6 +2076,19 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
     -> Result<Report, String> {
     gpu::set_config(&p.accel, &p.quality);
     let qp = quality_profile(&p.quality);
+    // 原文字自动识别: 用户只填新文字。框选沿边缘逐像素切字逐字 OCR,
+    // 识别不对后续样式校准全错位,所以低置信只提示不硬改(界面已确认)。
+    let p_owned;
+    let p = if p.orig_text.is_empty() {
+        match ocr::ocr_line(img, b, &p.accel) {
+            Ok(r) if !r.text.is_empty() => {
+                eprintln!("[scantext] 自动识别原文字「{}」置信{:.2} backend={} {}",
+                    r.text, r.conf, r.backend, r.note);
+                let mut q = p.clone(); q.orig_text = r.text; p_owned = q; &p_owned
+            }
+            _ => p,
+        }
+    } else { p };
     let orig: Vec<char> = p.orig_text.chars().collect();
     let new: Vec<char> = text.chars().collect();
     if orig.len() == new.len() && orig.len() > 1 {
@@ -2010,7 +2102,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             } else { b };
             let (mut st, fg_mask) = analyze(img, b);
             // 主行带裁剪: 框含下一行顶部/下方小字时 ink.h 虚高,字格高含
-            // 下一行致拼字基线错位、擦除伤下行(拼字体字糊/发光小字)。
+            // 下一行致拼字基线错位、擦除伤下行(招牌体字糊/招牌小字)。
             // 行投影找峰值行所在墨带,低行间隙>=2 即断带,只保留主行。
             {
                 let bw0=b.w.max(1) as usize; let bh0=b.h.max(1) as usize;
@@ -2041,7 +2133,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 if i == n { return st.ink.x + st.ink.w; }
                 let expect = st.ink.x as f32 + cell_w * i as f32;
                 // 列投影谷底吸附: 窗口/惩罚经三图实测,收窄会让拼字源格
-                // 切窄变形(拼字招牌),保持 0.32 窗口+距离惩罚
+                // 切窄变形(招牌大健康),保持 0.32 窗口+距离惩罚
                 let lo = (expect - cell_w * 0.32) as i32;
                 let hi = (expect + cell_w * 0.32) as i32;
                 let mut best = expect as i32;
@@ -2057,12 +2149,29 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 best
             };
             let orig_img = img.clone();
-            let cells: Vec<BBox> = (0..n).map(|i| {
+            let mut cells: Vec<BBox> = (0..n).map(|i| {
                 let (x0, x1) = (boundary(i), boundary(i + 1));
                 BBox { x: x0, y: st.ink.y, w: (x1 - x0).max(4), h: st.ink.h }
             }).collect();
-            let cell_stats: Vec<Style> = cells.iter()
+            // 单字边缘吸附: 每格逐像素连通域只取主字簇,下行/小字/logo
+            // 不进字格统计(框选过大根因)。吸附框定字高/基线/字心,
+            // 字格 y/h 收缩到主行带,擦除/拼字/回填只在带内。
+            let snapped: Vec<Option<BBox>> = cells.iter()
+                .map(|c| snap_ink(&orig_img, *c, st.fg, &st.bg_model)).collect();
+            let snap_ok: Vec<BBox> = snapped.iter().flatten().cloned().collect();
+            if snap_ok.len() >= 2 {
+                let top = median_f(snap_ok.iter().map(|s| s.y as f32).collect()) as i32;
+                let sh = median_f(snap_ok.iter().map(|s| s.h as f32).collect()) as i32;
+                if sh >= 6 && sh < st.ink.h {
+                    for c in cells.iter_mut() { c.y = top - 1; c.h = sh + 2; }
+                    st.ink.y = top - 1; st.ink.h = sh + 2;
+                }
+            }
+            let mut cell_stats: Vec<Style> = cells.iter()
                 .map(|c| analyze(&orig_img, *c).0).collect();
+            for (i, s) in snapped.iter().enumerate() {
+                if let Some(bb) = s { cell_stats[i].ink = *bb; }
+            }
             let unchanged: Vec<usize> = (0..n).filter(|i| !diff.contains(i)).collect();
             let stat_idx: Vec<usize> = if unchanged.is_empty() { (0..n).collect() } else { unchanged.clone() };
             let sane = |s: &Style| s.ink.w as f32 > cell_w * 0.3
@@ -2169,13 +2278,14 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 sp.fit_cx = Some(base_cx + pitch * i as f32);
                 sp.fit_cy = Some(base_cy + cy_slope * i as f32);
                 sp.fit_stroke = Some(median_stroke.min(median_h*0.24).max(1.0));
-                // 裁剪硬边界: 只许出字格2px,辉光再大不许盖图标/小字/邻行
-                sp.clip = Some(BBox { x: sub.x - 2, y: st.ink.y - 2,
-                    w: sub.w + 4, h: st.ink.h + 4 });
+                // 裁剪硬边界: 横向出字格1px,纵向只在吸附主行带内,
+                // 辉光再大不许盖图标/小字/邻行
+                sp.clip = Some(BBox { x: sub.x - 1, y: sub.y,
+                    w: sub.w + 2, h: sub.h });
                 if p.rotate.is_none() {
                     // 基线斜率优先(实拍透视倾斜),无斜率才用整行倾斜角
                     let slope_deg = (cy_slope / pitch.max(1.0)).atan() * 180.0 / std::f32::consts::PI;
-                    sp.rotate = Some(if slope_deg.abs() > 0.4 { slope_deg } else { st.angle });
+                    sp.rotate = Some(if slope_deg.abs() > 0.4 || median_h < 24.0 { slope_deg.clamp(-4.0,4.0) } else { st.angle }); // 小字列质心倾斜误判可达6度致字歪,只信字心回归
                 }
                 if let Some(c) = &calib {
                     sp.style = c.style.clone();
@@ -2343,6 +2453,18 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                     }
                 }
                 *img = best_img;
+                // 硬边界兜底: 裁剪区外逐字节恢复原图,擦除膨胀不伤邻行
+                if let Some(c) = sp.clip {
+                    for iy in c.y - 4..c.y + c.h + 4 {
+                        for ix in c.x - 4..c.x + c.w + 4 {
+                            if ix >= c.x && ix < c.x + c.w && iy >= c.y && iy < c.y + c.h { continue; }
+                            if ix < 0 || iy < 0 || ix >= img.width() as i32
+                                || iy >= img.height() as i32 { continue; }
+                            let p = *snapshot.get_pixel(ix as u32, iy as u32);
+                            img.put_pixel(ix as u32, iy as u32, p);
+                        }
+                    }
+                }
                 last = Some(report);
             }
             let mut report = last.unwrap();
@@ -2693,6 +2815,30 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
                 r.style.bg[0], r.style.bg[1], r.style.bg[2], r.style.ink.h, r.new_ink_h,
                 r.style.stroke, r.new_stroke, r.used_style, r.used_bold, r.match_score, r.angle,
                 json_escape(&r.note))),
+            Err(e) => err_json(&e),
+        };
+    }
+    if req.starts_with("POST /api/ocr-line") {
+        let data = b64_decode(&json_str(body, "image"));
+        let Ok(dyn_img) = image::load_from_memory(&data) else {
+            return err_json("图片解码失败");
+        };
+        let img = dyn_img.to_rgba8();
+        let b = BBox { x: json_num(body, "x").unwrap_or(0.0) as i32,
+            y: json_num(body, "y").unwrap_or(0.0) as i32,
+            w: json_num(body, "w").unwrap_or(0.0) as i32,
+            h: json_num(body, "h").unwrap_or(0.0) as i32 };
+        let accel = json_str(body, "accel");
+        let accel = if ["auto","gpu","cpu"].contains(&accel.as_str()) { accel } else { "auto".into() };
+        return match ocr::ocr_line(&img, b, &accel) {
+            Ok(r) => {
+                let chars: Vec<String> = r.chars.iter().map(|c| format!(
+                    "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\",\"conf\":{:.3}}}",
+                    c.cell.x, c.cell.y, c.cell.w, c.cell.h, json_escape(&c.text), c.conf)).collect();
+                ("application/json".into(), format!(
+                    "{{\"text\":\"{}\",\"conf\":{:.3},\"backend\":\"{}\",\"note\":\"{}\",\"chars\":[{}]}}",
+                    json_escape(&r.text), r.conf, r.backend, json_escape(&r.note), chars.join(",")))
+            }
             Err(e) => err_json(&e),
         };
     }

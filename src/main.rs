@@ -9,7 +9,7 @@ fn main() {
         "replace" => {
             // replace 输入 输出 x y w h 新文字 [auto|sans|serif|kai|fang] [--font 路径] [--orig 原文字]
             if args.len() < 9 {
-                eprintln!("用法: scan-text-ps replace 输入图 输出图 x y w h 新文字 [字体] [--font 路径] [--orig 原文字] [--rotate 度] [--glow 0-1] [--blur 像素] [--quality auto|fluid|balanced|extreme]");
+                eprintln!("用法: scan-text-ps replace 输入图 输出图 x y w h 新文字 [字体] [--font 路径] [--orig 原文字(缺省自动OCR)] [--rotate 度] [--glow 0-1] [--blur 像素] [--quality auto|fluid|balanced|extreme]");
                 std::process::exit(2);
             }
             let mut img = image::open(&args[2]).expect("打开输入图失败").to_rgba8();
@@ -87,6 +87,22 @@ fn main() {
                 Err(e) => { eprintln!("{e}"); std::process::exit(1); }
             }
         }
+        "ocr-line" => {
+            // ocr-line 输入 x y w h [auto|gpu|cpu]  框选整行自动识别原文字
+            let img = image::open(&args[2]).expect("打开失败").to_rgba8();
+            let g = |i: usize| args[i].parse::<i32>().unwrap_or(0);
+            let b = BBox { x: g(3), y: g(4), w: g(5), h: g(6) };
+            let accel = args.get(7).map(|s| s.as_str()).unwrap_or("auto");
+            match ocr::ocr_line(&img, b, accel) {
+                Ok(r) => {
+                    println!("识别「{}」置信{:.3} backend={} {}", r.text, r.conf, r.backend, r.note);
+                    for c in &r.chars {
+                        println!("  {} {} {} {} conf={:.3} {}", c.cell.x, c.cell.y, c.cell.w, c.cell.h, c.conf, c.text);
+                    }
+                }
+                Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+            }
+        }
         "ocr" => {
             let img = image::open(&args[2]).expect("打开失败").to_rgba8();
             match ocr(&img) {
@@ -97,7 +113,7 @@ fn main() {
             }
         }
         _ => {
-            println!("ScanText PS 图片/扫描件/PDF 文字替换\n  serve [端口]                          启动界面(默认8765)\n  replace 输入 输出 x y w h 新文字 [字体] [--orig 原文字]  命令行替换\n  analyze 输入 x y w h [原文字]          采样字色/笔画/倾斜/字体\n  pdf 输入.pdf 输出目录 [dpi]            PDF 逐页渲染成图\n  export-pdf 输出.pdf 图片...            图片合成 PDF\n  ocr 输入                              OCR识别(tesseract)");
+            println!("ScanText PS 图片/扫描件/PDF 文字替换\n  serve [端口]                          启动界面(默认8765)\n  replace 输入 输出 x y w h 新文字 [字体] [--orig 原文字]  命令行替换\n  analyze 输入 x y w h [原文字]          采样字色/笔画/倾斜/字体\n  pdf 输入.pdf 输出目录 [dpi]            PDF 逐页渲染成图\n  export-pdf 输出.pdf 图片...            图片合成 PDF\n  ocr-line 输入 x y w h                 框选整行自动识别原文字(内置PP-OCR)\n  ocr 输入                              OCR识别(tesseract回退)");
         }
     }
 }
