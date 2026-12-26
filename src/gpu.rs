@@ -184,12 +184,65 @@ fn run_once(img: &mut Img, hole_set: &std::collections::HashSet<(i32, i32)>,
         });
         if r.is_err() || data_out.len() < (3 * cw * ch) as usize { return pass > 0; }
         let plane = (cw * ch) as usize;
+        let model_px = |x: i32, y: i32| -> [f32; 3] {
+            let i = (y * cw + x) as usize;
+            [data_out[i] as f32, data_out[plane + i] as f32, data_out[2 * plane + i] as f32]
+        };
+        // 背景融合(构建20): 模型填充与周围常有整体色偏,硬写回成矩形
+        // 色块(车牌实测)。边界色偏校正: 洞外紧邻原图均值 - 洞内边缘
+        // 模型均值 = offset,按到洞边距离指数衰减叠加(膜校正),边缘
+        // 与周围严丝合缝,洞芯保留模型纹理。
+        let (mut out_vals, mut in_vals): (Vec<[f32;3]>, Vec<[f32;3]>) = (Vec::new(), Vec::new());
+        let mut dist: std::collections::HashMap<(i32,i32), i32> = std::collections::HashMap::new();
+        let mut queue: std::collections::VecDeque<(i32,i32)> = std::collections::VecDeque::new();
+        for &(hx, hy) in hole_set.iter() {
+            let (x, y) = (hx - cx0, hy - cy0);
+            let mut edge = false;
+            for (dx, dy) in [(1,0),(-1,0),(0,1),(0,-1)] {
+                let (nx, ny) = (hx + dx, hy + dy);
+                if !hole_set.contains(&(nx, ny)) {
+                    edge = true;
+                    if nx >= 0 && ny >= 0 && nx < img.width() as i32 && ny < img.height() as i32 {
+                        let p = px(img, nx, ny);
+                        out_vals.push([p[0] as f32, p[1] as f32, p[2] as f32]);
+                    }
+                }
+            }
+            if edge {
+                dist.insert((hx, hy), 0); queue.push_back((hx, hy));
+                if x >= 0 && y >= 0 && x < cw && y < ch {
+                    in_vals.push(model_px(x, y));
+                }
+            }
+        }
+        while let Some((hx, hy)) = queue.pop_front() {
+            let d = dist[&(hx, hy)];
+            for (dx, dy) in [(1,0),(-1,0),(0,1),(0,-1)] {
+                let n = (hx + dx, hy + dy);
+                if hole_set.contains(&n) && !dist.contains_key(&n) {
+                    dist.insert(n, d + 1); queue.push_back(n);
+                }
+            }
+        }
+        // 中位数抗白边/暗影污染(均值会被车牌白框拉偏,构建20实测)
+        let median = |vals: &Vec<[f32;3]>, c: usize| -> f32 {
+            let mut v: Vec<f32> = vals.iter().map(|p| p[c]).collect();
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            v[v.len() / 2]
+        };
+        let offset: [f32; 3] = if out_vals.len() > 8 && in_vals.len() > 8 {
+            [0,1,2].map(|c| (median(&out_vals, c) - median(&in_vals, c)).clamp(-64.0, 64.0))
+        } else { [0.0; 3] };
         for &(hx, hy) in hole_set.iter() {
             let (x, y) = (hx - cx0, hy - cy0);
             if x < 0 || y < 0 || x >= cw || y >= ch { continue; }
-            let i = (y * cw + x) as usize;
+            let m = model_px(x, y);
+            let d = *dist.get(&(hx, hy)).unwrap_or(&8) as f32;
+            let wgt = (-d / 6.0).exp();
             img.put_pixel(hx as u32, hy as u32, Rgba([
-                data_out[i], data_out[plane + i], data_out[2 * plane + i], 255]));
+                (m[0] + offset[0] * wgt).clamp(0.0, 255.0) as u8,
+                (m[1] + offset[1] * wgt).clamp(0.0, 255.0) as u8,
+                (m[2] + offset[2] * wgt).clamp(0.0, 255.0) as u8, 255]));
         }
     }
     true

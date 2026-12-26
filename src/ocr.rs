@@ -116,6 +116,12 @@ struct Crop { w: usize, h: usize, rgb: Vec<[u8; 3]> }
 /// 批量识别: 高度归一 48,宽度按比例(上限 960),右填充零,
 /// 像素 (x/255-0.5)/0.5。CTC 贪心解码,置信=发出字概率均值。
 fn recognize_batch(accel: &str, crops: &[Crop]) -> Result<(Vec<(String, f32)>, String), String> {
+    recognize_batch_cs(accel, crops, None)
+}
+/// charset 约束 CTC 解码: 车牌等已知字符集场景逐像素分割后限制候选,
+/// 避免把 浙 误成符号/把 J 误成汉字(领域先验,非硬编码答案)
+fn recognize_batch_cs(accel: &str, crops: &[Crop], charset: Option<&str>)
+    -> Result<(Vec<(String, f32)>, String), String> {
     if crops.is_empty() { return Ok((Vec::new(), String::new())); }
     let (ih, max_w) = (48usize, 960usize);
     let widths: Vec<usize> = crops.iter().map(|c| {
@@ -156,7 +162,12 @@ fn recognize_batch(accel: &str, crops: &[Crop]) -> Result<(Vec<(String, f32)>, S
             for tt in 0..t {
                 let row = &data[(i * t + tt) * cls..(i * t + tt + 1) * cls];
                 let (mut bi, mut bv) = (0usize, f32::MIN);
-                for (j, &v) in row.iter().enumerate() { if v > bv { bv = v; bi = j; } }
+                for (j, &v) in row.iter().enumerate() {
+                    if j != 0 { if let Some(cs) = charset {
+                        if dict.get(j).map_or(true, |c| !cs.contains(*c)) { continue; }
+                    }}
+                    if v > bv { bv = v; bi = j; }
+                }
                 if bi != 0 && bi != prev {
                     if let Some(&ch) = dict.get(bi) {
                         if ch != ' ' { text.push(ch); probs.push(bv); }
@@ -211,7 +222,10 @@ pub fn segment_cells_n(img: &Img, b: BBox, force_n: Option<usize>) -> (Vec<BBox>
     let extent = (x_hi + 1 - x_lo) as f32;
     let ink_h = st.ink.h.max(8) as f32;
     // 估字数: pitch 先验≈字高(汉字方字),谷底墨量越低越像字间
-    let n0 = (extent / ink_h).round().clamp(1.0, 40.0) as i32;
+    // 发光小字 ink_h 含辉光+下行虚高(发光小字22真高约13,extent58
+    // 估3字真4字);小字 pitch 先验按 ink_h*0.68 估字数
+    let pitch_prior = if ink_h < 30.0 { ink_h * 0.68 } else { ink_h };
+    let n0 = (extent / pitch_prior).round().clamp(1.0, 40.0) as i32;
     let mut best_n = n0.max(1) as usize;
     let mut best_score = f32::MAX;
     for n in (n0 - 2).max(1)..=(n0 + 2).min(40) {
@@ -226,7 +240,7 @@ pub fn segment_cells_n(img: &Img, b: BBox, force_n: Option<usize>) -> (Vec<BBox>
             valley += vmin / ink_h; // 谷底残墨比
         }
         // 方字先验: pitch/字高偏离 1.0 罚;字数偏离 n0 轻罚防过切
-        let score = valley * 2.0 + (pitch / ink_h - 1.0).abs() * 1.6
+        let score = valley * 2.0 + (pitch / pitch_prior - 1.0).abs() * 1.6
             + (n - n0).abs() as f32 * 0.35;
         if score < best_score { best_score = score; best_n = n as usize; }
     }
@@ -274,7 +288,8 @@ fn crop_orig(img: &Img, cell: BBox, pad: i32) -> Crop {
 
 /// alpha 归一变体: 逐像素按字色-背景轴投影反推 alpha,
 /// 渲染黑字白底(去光照/辉光/底色干扰,边缘灰度保留抗锯齿)
-fn crop_alpha(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style) -> Crop {
+fn crop_alpha(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style) -> Crop { crop_alpha_mode(img, cell, pad, st, false) }
+fn crop_alpha_mode(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style, sharp: bool) -> Crop {
     let (x0, y0) = (cell.x - pad, cell.y - pad);
     let (w, h) = ((cell.w + pad * 2).max(4) as usize, (cell.h + pad * 2).max(4) as usize);
     let axis = [st.fg[0] as f32 - st.bg[0] as f32, st.fg[1] as f32 - st.bg[1] as f32,
@@ -288,6 +303,83 @@ fn crop_alpha(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style) -> Crop 
         let a = (((p[0] as f32 - bg[0] as f32) * axis[0]
             + (p[1] as f32 - bg[1] as f32) * axis[1]
             + (p[2] as f32 - bg[2] as f32) * axis[2]) / denom).clamp(0.0, 1.0);
+        // 发光小字锐化变体: alpha 对比拉伸砍辉光灰边,笔画芯部保留
+        let a = if sharp { ((a - 0.22) / 0.45).clamp(0.0, 1.0) } else { a };
+        let v = ((1.0 - a) * 255.0) as u8;
+        rgb.push([v, v, v]);
+    }}
+    Crop { w, h, rgb }
+}
+
+
+fn crop_alpha_thr(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style, thr: f32) -> Crop {
+    let base = crop_alpha(img, cell, pad, st);
+    let rgb = base.rgb.iter().map(|p| {
+        let a = 1.0 - p[0] as f32 / 255.0;
+        let v = ((1.0 - ((a - thr) / (1.0 - thr).max(0.01)).clamp(0.0, 1.0)) * 255.0) as u8;
+        [v, v, v]
+    }).collect();
+    Crop { w: base.w, h: base.h, rgb }
+}
+
+/// 形态学变体: 过曝发光字笔画粘连变粗,灰度腐蚀(min滤波)细化断连;
+/// 弱笔画断裂时膨胀(max滤波)补连。逐像素边缘处理后送OCR投票。
+fn crop_alpha_morph(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style, erode: bool, rounds: usize) -> Crop {
+    let base = crop_alpha_mode(img, cell, pad, st, true);
+    let (w,h)=(base.w,base.h);
+    let mut a: Vec<f32> = base.rgb.iter().map(|p|1.0-p[0] as f32/255.0).collect();
+    for _ in 0..rounds {
+        let src=a.clone();
+        for y in 0..h { for x in 0..w {
+            let mut v=src[y*w+x];
+            for dy in -1i32..=1 { for dx in -1i32..=1 {
+                let (xx,yy)=(x as i32+dx,y as i32+dy);
+                if xx>=0&&yy>=0&&(xx as usize)<w&&(yy as usize)<h {
+                    let u=src[yy as usize*w+xx as usize];
+                    v=if erode {v.min(u)} else {v.max(u)};
+                }
+            }}
+            a[y*w+x]=v;
+        }}
+    }
+    Crop{w,h,rgb:a.iter().map(|&v|{let g=((1.0-v.clamp(0.0,1.0))*255.0) as u8;[g,g,g]}).collect()}
+}
+
+/// 旋转校正变体: 随手拍倾斜文字(车牌/招牌)按角度旋正 alpha 图再识别
+fn crop_alpha_rot(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style, deg: f32) -> Crop {
+    let base = crop_alpha_mode(img, cell, pad, st, true);
+    let (w, h) = (base.w, base.h);
+    let rad = deg * std::f32::consts::PI / 180.0;
+    let (cos_a, sin_a) = (rad.cos(), rad.sin());
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let mut rgb = vec![[255u8; 3]; w * h];
+    for y in 0..h { for x in 0..w {
+        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+        let sx = cx + dx * cos_a - dy * sin_a;
+        let sy = cy + dx * sin_a + dy * cos_a;
+        let (x0, y0) = (sx.floor() as i32, sy.floor() as i32);
+        if x0 >= 0 && y0 >= 0 && (x0 as usize) < w && (y0 as usize) < h {
+            rgb[y * w + x] = base.rgb[y0 as usize * w + x0 as usize];
+        }
+    }}
+    Crop { w, h, rgb }
+}
+
+/// 亮度/饱和变体: 蓝牌白字等彩色底时字色采样易反转,
+/// 用亮度阈值与蓝色主导逐像素分离笔画再识别
+fn crop_lum(img: &Img, cell: BBox, pad: i32, mode: u8) -> Crop {
+    let (x0, y0) = (cell.x - pad, cell.y - pad);
+    let (w, h) = ((cell.w + pad * 2).max(4) as usize, (cell.h + pad * 2).max(4) as usize);
+    let mut rgb = Vec::with_capacity(w * h);
+    for y in 0..h { for x in 0..w {
+        let p = px(img, x0 + x as i32, y0 + y as i32);
+        let lum = (p[0] as f32 * 0.299 + p[1] as f32 * 0.587 + p[2] as f32 * 0.114) / 255.0;
+        let blue_dom = ((p[2] as f32 - p[0] as f32) / 128.0).clamp(0.0, 1.0);
+        let a = match mode {
+            0 => ((lum - 0.45) / 0.4).clamp(0.0, 1.0),          // 亮字暗底
+            1 => ((0.55 - lum) / 0.4).clamp(0.0, 1.0),          // 暗字亮底
+            _ => (lum * (1.0 - blue_dom * 0.85)).clamp(0.0, 1.0), // 白字蓝底: 压蓝
+        };
         let v = ((1.0 - a) * 255.0) as u8;
         rgb.push([v, v, v]);
     }}
@@ -295,6 +387,44 @@ fn crop_alpha(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style) -> Crop 
 }
 
 /// 框选整行自动识别原文字。accel: auto|gpu|cpu。
+/// 小字超分变体(构建19): alpha图3x最近邻放大+白边,PP-OCR对
+/// 极小发光字(发光小字14px)双线性缩到48高会糊掉笔画,像素级
+/// 放大保留边缘台阶供模型识别。
+fn crop_upscale(base: &Crop, f: usize, border: usize) -> Crop {
+    let (w, h) = (base.w * f + border * 2, base.h * f + border * 2);
+    let mut rgb = vec![[255u8; 3]; w * h];
+    for y in 0..base.h { for x in 0..base.w {
+        let v = base.rgb[y * base.w + x];
+        for dy in 0..f { for dx in 0..f {
+            rgb[(border + y * f + dy) * w + border + x * f + dx] = v;
+        }}
+    }}
+    Crop { w, h, rgb }
+}
+
+/// 横向拉伸变体(构建20): 透视/紧框下字格窄于字高(发光小字pitch14
+/// vs高22),PP-OCR按方字训练会把办+公粘成#;拉伸1.5/2x恢复方字
+/// 比例再识别。gamma变体: alpha^2/^3细化过曝粘连笔画芯。
+fn crop_stretch(base: &Crop, fx: f32) -> Crop {
+    let w = ((base.w as f32 * fx).ceil() as usize).max(4);
+    let mut rgb = Vec::with_capacity(w * base.h);
+    for y in 0..base.h { for x in 0..w {
+        let sx = ((x as f32 + 0.5) / fx - 0.5).clamp(0.0, (base.w - 1) as f32);
+        let x0 = sx.floor() as usize; let x1 = (x0 + 1).min(base.w - 1);
+        let f = sx - x0 as f32;
+        let (a, b) = (base.rgb[y * base.w + x0], base.rgb[y * base.w + x1]);
+        rgb.push([0,1,2].map(|c| (a[c] as f32 * (1.0 - f) + b[c] as f32 * f) as u8));
+    }}
+    Crop { w, h: base.h, rgb }
+}
+fn crop_gamma(base: &Crop, gamma: f32) -> Crop {
+    let rgb = base.rgb.iter().map(|p| {
+        let a = (1.0 - p[0] as f32 / 255.0).powf(gamma);
+        let v = ((1.0 - a) * 255.0) as u8; [v, v, v]
+    }).collect();
+    Crop { w: base.w, h: base.h, rgb }
+}
+
 fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result<OcrLine, String> {
     let (cells, st) = segment_cells_n(img, b, force_n);
     let n = cells.len();
@@ -302,10 +432,53 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
     let line_box = BBox { x: cells[0].x, y: cells[0].y,
         w: cells[n-1].x + cells[n-1].w - cells[0].x, h: cells[0].h };
     // 变体批量: 整行[原图,alpha] + 逐字[原图,alpha]
-    let mut crops = vec![crop_orig(img, line_box, pad), crop_alpha(img, line_box, pad, &st)];
+    let mut crops = vec![crop_orig(img, line_box, pad), crop_alpha(img, line_box, pad, &st),
+        crop_alpha_mode(img, line_box, pad, &st, true)];
+    // 倾斜校正投票: 随手拍不用摆正,±4/8/12度旋正整行一起识别选优
+    for deg in [-12.0f32, -8.0, -4.0, 4.0, 8.0, 12.0] {
+        crops.push(crop_alpha_rot(img, line_box, pad, &st, deg));
+    }
+    // 发光小字多尺度投票(GPU合成36例全对经验): 大留白/紧框alpha锐化
+    crops.push(crop_alpha_mode(img, line_box, pad * 2, &st, true));
+    crops.push(crop_alpha_mode(img, line_box, 1, &st, true));
+    crops.push(crop_orig(img, line_box, pad * 2));
+    for m in 0..3 { crops.push(crop_lum(img, line_box, pad, m)); }
+    // 发光小字多阈值: 过曝连片时高阈值断笔画粘连,低阈值保弱笔画
+    for thr in [0.35f32, 0.55, 0.72, 0.82, 0.88] {
+        crops.push(crop_alpha_thr(img, line_box, pad, &st, thr));
+        crops.push(crop_alpha_thr(img, line_box, 1, &st, thr));
+    }
+    // 形态学细化/补连变体(构建18): 过曝粘连腐蚀断连,弱笔画膨胀补连
+    crops.push(crop_alpha_morph(img, line_box, pad, &st, true, 1));
+    crops.push(crop_alpha_morph(img, line_box, pad, &st, true, 2));
+    crops.push(crop_alpha_morph(img, line_box, 1, &st, true, 1));
+    crops.push(crop_alpha_morph(img, line_box, pad, &st, false, 1));
+    // 构建19超分/大白边变体: 极小发光字整行识别突破口
+    if st.ink.h < 36 {
+        crops.push(crop_upscale(&crop_alpha_thr(img, line_box, pad, &st, 0.55), 3, 12));
+        crops.push(crop_upscale(&crop_alpha_morph(img, line_box, pad, &st, true, 1), 3, 12));
+        crops.push(crop_upscale(&crop_alpha_mode(img, line_box, pad, &st, true), 3, 12));
+        crops.push(crop_alpha_mode(img, line_box, pad * 3, &st, true));
+        crops.push(crop_alpha_thr(img, line_box, pad * 3, &st, 0.72));
+        // 构建20拉伸/gamma: 方字比例恢复+粘连细化
+        crops.push(crop_stretch(&crop_orig(img, line_box, pad), 1.5));
+        crops.push(crop_stretch(&crop_orig(img, line_box, pad), 2.0));
+        crops.push(crop_stretch(&crop_alpha_mode(img, line_box, pad, &st, true), 1.5));
+        crops.push(crop_stretch(&crop_alpha_mode(img, line_box, pad, &st, true), 2.0));
+        crops.push(crop_gamma(&crop_alpha(img, line_box, pad, &st), 2.0));
+        crops.push(crop_gamma(&crop_alpha(img, line_box, pad, &st), 3.0));
+        crops.push(crop_stretch(&crop_gamma(&crop_alpha(img, line_box, pad, &st), 2.0), 1.5));
+    }
+    let line_variants = crops.len();
     for c in &cells {
         crops.push(crop_orig(img, *c, pad));
         crops.push(crop_alpha(img, *c, pad, &st));
+        crops.push(crop_alpha_mode(img, *c, pad, &st, true));
+        crops.push(crop_lum(img, *c, pad, 2));
+        crops.push(crop_lum(img, *c, pad, 0));
+        crops.push(crop_alpha_morph(img, *c, pad, &st, true, 1));
+        crops.push(crop_upscale(&crop_alpha_thr(img, *c, pad, &st, 0.55), 3, 12));
+        crops.push(crop_upscale(&crop_alpha_morph(img, *c, pad, &st, true, 1), 3, 12));
     }
     let (res, backend) = match recognize_batch(accel, &crops) {
         Ok(r) => r,
@@ -325,12 +498,16 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
                 note: "OCR 模型缺失,回退 tesseract,请核对".into() });
         }
     };
+    if std::env::var("SCANTEXT_DEBUG").is_ok() {
+        eprintln!("[ocr-line n={}] {:?}", n, res.iter().take(line_variants)
+            .map(|(t,c)| (t.clone(), (c*100.0) as i32)).collect::<Vec<_>>());
+    }
     // 逐字投票: 两变体取高置信;多字结果罚分(单字格应出一字)
     let mut chars: Vec<OcrChar> = Vec::new();
     for i in 0..n {
-        let cands = [&res[2 + i * 2], &res[3 + i * 2]];
+        let cands: Vec<&(String, f32)> = (0..8).map(|k| &res[line_variants + i * 8 + k]).collect();
         let mut best: (String, f32) = (String::new(), 0.0);
-        for (t, c) in cands {
+        for (t, c) in cands.iter().map(|x| (&x.0, &x.1)) {
             let cnt = t.chars().count();
             let score = if cnt == 1 { *c } else if cnt == 0 { 0.0 } else { c * 0.55 };
             if score > best.1 {
@@ -343,10 +520,17 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
     let char_conf = if n > 0 { chars.iter().map(|c| c.conf).sum::<f32>() / n as f32 } else { 0.0 };
     // 整行投票: 字数与切格对齐才可信
     let mut line_best: (String, f32) = (String::new(), 0.0);
-    for (t, c) in [&res[0], &res[1]] {
+    for (t, c) in res.iter().take(line_variants) {
         let cnt = t.chars().count();
-        let score = if cnt == n { *c } else if cnt == 0 { 0.0 }
+        let agree = res.iter().take(line_variants).filter(|(t2, _)| t2 == t).count() as f32;
+        let base = if cnt == n { *c } else if cnt == 0 { 0.0 }
             else { c * (1.0 - (cnt as f32 - n as f32).abs() / (n as f32 + 2.0)) };
+        // 构建20: 汉字行里符号/拉丁碎片多为误读(#=办公粘连),汉字占比
+        // 加分、符号重罚,让四字中两字正确类候选胜过#业入口高置信碎片
+        let cjk = t.chars().filter(|ch| ('\u{4e00}'..='\u{9fff}').contains(ch)).count() as f32;
+        let sym = t.chars().filter(|ch| !ch.is_alphanumeric()).count() as f32;
+        let score = base + (agree - 1.0).max(0.0) * 0.03
+            + if cjk >= 2.0 { 0.20 * cjk / cnt.max(1) as f32 - 0.25 * sym } else { 0.0 };
         if score > line_best.1 { line_best = (t.clone(), score); }
     }
     // 合并: 整行与逐字一致最可信;不一致取高分者并提示核对
@@ -364,23 +548,178 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
     let note = if conf < 0.75 && note.is_empty() {
         "识别置信低,请核对原文字后再替换".into()
     } else { note };
-    Ok(OcrLine { text, conf, chars, backend, note })
+    Ok(OcrLine { text, conf: conf.clamp(0.0, 1.0), chars, backend, note })
+}
+
+
+/// 蓝牌双行识别: 框内蓝底占比高时按车牌结构处理——
+/// 蓝白逐像素分离,上下两行分别整行识别,字符集约束
+/// (上行省份汉字+字母,下行字母数字),倾斜旋正投票。
+fn ocr_plate(img: &Img, b: BBox, accel: &str) -> Option<OcrLine> {
+    let (mut blue, mut tot) = (0usize, 0usize);
+    for y in b.y..b.y + b.h { for x in b.x..b.x + b.w {
+        let p = px(img, x, y); tot += 1;
+        if p[2] > 90 && p[2] as i32 - p[0] as i32 > 35 { blue += 1; }
+    }}
+    if tot == 0 || (blue as f32 / tot as f32) < 0.35 { return None; }
+    let prov = "京津沪渝冀豫云辽黑湘皖鲁新苏浙赣鄂桂甘晋蒙陕吉闽贵粤青藏川宁琼";
+    let alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let top_cs = format!("{prov}{alnum}");
+    // 上行约占 42%,下行 58%(摩托/电动车双行牌);单行牌下行即全牌
+    let rows = [
+        (BBox { x: b.x + (b.w as f32*0.04) as i32, y: b.y, w: (b.w as f32*0.92) as i32, h: (b.h as f32 * 0.42) as i32 }, top_cs.as_str()),
+        (BBox { x: b.x, y: b.y + (b.h as f32 * 0.40) as i32, w: b.w,
+                h: b.h - (b.h as f32 * 0.40) as i32 }, alnum),
+    ];
+    let mut parts: Vec<(String, f32)> = Vec::new();
+    for (rb, cs) in rows {
+        let mut crops = vec![crop_orig(img, rb, 2), crop_lum(img, rb, 2, 2),
+            crop_lum(img, rb, 2, 0), crop_orig(img, rb, 6),
+            crop_plate_bin(img, rb, 2, 0.50), crop_plate_bin(img, rb, 2, 0.65),
+            crop_plate_bin(img, rb, 6, 0.58)];
+        // 倾斜旋正: 对 lum 图旋转
+        for deg in [-8.0f32, -4.0, 4.0, 8.0] {
+            let base = crop_lum(img, rb, 4, 2);
+            crops.push(rotate_crop(&base, deg));
+        }
+        let (res, _) = recognize_batch_cs(accel, &crops, Some(cs)).ok()?;
+        let mut best: (String, f32) = (String::new(), 0.0);
+        for (t, c) in &res {
+            let agree = res.iter().filter(|(t2, _)| t2 == t).count() as f32;
+            let mut score = c + (agree - 1.0).max(0.0) * 0.04;
+            // 车牌结构先验: 上行省份+字母两字,下行5位字母数字
+            let ch: Vec<char> = t.chars().collect();
+            if cs.len() > 40 {
+                // 上行结构硬先验: 省份+字母恰2字,3字多为分隔点误读成字母
+                if ch.len() == 2 && !ch[0].is_ascii() && ch[1].is_ascii_alphabetic() { score += 0.30; }
+                else if ch.len() == 3 { score -= 0.28; }
+                else if ch.len() == 1 { score -= 0.15; }
+            }
+            if cs.len() <= 40 {
+                if ch.len() == 5 { score += 0.12; }
+                else if ch.len() == 6 { score -= 0.10; }
+            }
+            if score > best.1 && !t.is_empty() { best = (t.clone(), score); }
+        }
+        if std::env::var("SCANTEXT_DEBUG").is_ok() {
+            eprintln!("[plate] row {:?} -> {} {:.3} cands={:?}", rb, best.0, best.1,
+                res.iter().map(|(t,c)| (t.clone(), (c*100.0) as i32)).collect::<Vec<_>>());
+        }
+        // 上行逐字: 左半省份字/右半字母分别字符集约束识别
+        if cs.len() > 40 {
+            let half = rb.w / 2;
+            let cells = [
+                (BBox { x: rb.x, y: rb.y, w: half + 4, h: rb.h }, prov),
+                (BBox { x: rb.x + half + 2, y: rb.y, w: rb.w - half - 2, h: rb.h },
+                 "ABCDEFGHIJKLMNOPQRSTUVWXYZ"),
+            ];
+            let mut txt = String::new(); let mut conf_sum = 0f32;
+            for (cb, ccs) in cells {
+                let mut cc = vec![crop_orig(img, cb, 3), crop_lum(img, cb, 3, 2),
+                    crop_plate_bin(img, cb, 3, 0.55), crop_plate_bin(img, cb, 6, 0.5),
+                    crop_plate_bin(img, cb, 2, 0.42), crop_orig(img, cb, 7)];
+                for deg in [-8.0f32, -4.0, 4.0, 8.0] {
+                    cc.push(rotate_crop(&crop_lum(img, cb, 4, 2), deg));
+                }
+                if let Ok((r2, _)) = recognize_batch_cs(accel, &cc, Some(ccs)) {
+                    let mut bb: (String, f32) = (String::new(), 0.0);
+                    for (t, c) in &r2 {
+                        let t1: String = t.chars().take(1).collect();
+                        if t1.is_empty() { continue; }
+                        let agree = r2.iter().filter(|(t2,_)| t2.chars().take(1).collect::<String>()==t1).count() as f32;
+                        let sc = c + (agree - 1.0).max(0.0) * 0.05
+                            - (t.chars().count() as f32 - 1.0).max(0.0) * 0.08;
+                        if sc > bb.1 { bb = (t1, sc); }
+                    }
+                    if std::env::var("SCANTEXT_DEBUG").is_ok() {
+                        eprintln!("[plate-char] {:?} -> {} {:.3} {:?}", cb, bb.0, bb.1,
+                            r2.iter().map(|(t,c)| (t.clone(), (c*100.0) as i32)).collect::<Vec<_>>());
+                    }
+                    txt.push_str(&bb.0); conf_sum += bb.1;
+                }
+            }
+            if txt.chars().count() == 2 {
+                // 整行已是省份+字母结构时不被逐字低置信覆盖(逐字切格易切偏)
+                let whole_ok = best.0.chars().count() == 2
+                    && !best.0.chars().next().unwrap().is_ascii();
+                let sc = conf_sum / 2.0 + 0.15;
+                if !whole_ok && conf_sum / 2.0 > 0.55 && sc > best.1 { best = (txt, sc); }
+            }
+        }
+        parts.push(best);
+    }
+    let (top, bot) = (&parts[0], &parts[1]);
+    // 结构校验: 上行含省份字+字母,下行 4-6 位字母数字
+    let top_ok = top.0.chars().next().map_or(false, |c| prov.contains(c))
+        && top.0.chars().count() >= 2;
+    let bot_ok = (4..=6).contains(&bot.0.chars().count());
+    if !bot_ok { return None; }
+    let text = if top_ok { format!("{}{}", top.0, bot.0) } else { bot.0.clone() };
+    let conf = if top_ok { (top.1 + bot.1) / 2.0 } else { bot.1 * 0.8 };
+    Some(OcrLine { text, conf: conf.min(0.99), chars: Vec::new(),
+        backend: "plate".into(),
+        note: if top_ok { String::new() } else { "车牌上行未确认,请核对".into() } })
+}
+
+fn crop_plate_bin(img: &Img, cell: BBox, pad: i32, thr: f32) -> Crop {
+    let (x0, y0) = (cell.x - pad, cell.y - pad);
+    let (w, h) = ((cell.w + pad * 2).max(4) as usize, (cell.h + pad * 2).max(4) as usize);
+    let mut rgb = Vec::with_capacity(w * h);
+    for y in 0..h { for x in 0..w {
+        let p = px(img, x0 + x as i32, y0 + y as i32);
+        let lum = (p[0] as f32 * 0.299 + p[1] as f32 * 0.587 + p[2] as f32 * 0.114) / 255.0;
+        let blue_dom = ((p[2] as f32 - p[0] as f32) / 128.0).clamp(0.0, 1.0);
+        let a = ((lum * (1.0 - blue_dom * 0.9) - thr) / 0.25).clamp(0.0, 1.0);
+        let v = ((1.0 - a) * 255.0) as u8;
+        rgb.push([v, v, v]);
+    }}
+    Crop { w, h, rgb }
+}
+
+fn rotate_crop(base: &Crop, deg: f32) -> Crop {
+    let (w, h) = (base.w, base.h);
+    let rad = deg * std::f32::consts::PI / 180.0;
+    let (cos_a, sin_a) = (rad.cos(), rad.sin());
+    let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+    let mut rgb = vec![[255u8; 3]; w * h];
+    for y in 0..h { for x in 0..w {
+        let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+        let sx = cx + dx * cos_a - dy * sin_a;
+        let sy = cy + dx * sin_a + dy * cos_a;
+        let (x0, y0) = (sx.floor() as i32, sy.floor() as i32);
+        if x0 >= 0 && y0 >= 0 && (x0 as usize) < w && (y0 as usize) < h {
+            rgb[y * w + x] = base.rgb[y0 as usize * w + x0 as usize];
+        }
+    }}
+    Crop { w, h, rgb }
 }
 
 /// 多候选字数投票: 切格估字数在发光小字/主行带裁剪时会偏,
 /// 候选 n-2..n+2 逐个逐字+整行识别,以置信与对齐选优,不硬猜。
 pub fn ocr_line(img: &Img, b: BBox, accel: &str) -> Result<OcrLine, String> {
+    if let Some(r) = ocr_plate(img, b, accel) {
+        if r.conf >= 0.55 { return Ok(r); }
+    }
     let (cells0, _) = segment_cells(img, b);
     let est = cells0.len() as i32;
     let mut best: Option<(f32, OcrLine)> = None;
-    for n in (est - 2).max(1)..=(est + 2).min(40) {
+    for n in (est - 2).max(1)..=(est + 4).min(40) {
         let r = ocr_line_n(img, b, accel, Some(n as usize))?;
         if r.backend == "tesseract" { return Ok(r); }
         let cnt = r.text.chars().count() as i32;
         // 符号字(#/字母碎片)多为误识别,重罚;字数不对齐罚
-        let sym = r.text.chars().filter(|c| !c.is_alphanumeric()).count() as f32;
+        // ?/* 多为无法识别占位重罚;# 可能是办/公粘连碎片轻罚(构建18)
+        let sym: f32 = r.text.chars().map(|c| if c=='?'||c=='*' {1.0}
+            else if !c.is_alphanumeric() {0.35} else {0.0}).sum();
+        let cjk = r.text.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count() as f32;
         let score = r.conf - (n - est).abs() as f32 * 0.02
-            - (cnt - n).abs() as f32 * 0.08 - sym * 0.25;
+            - (cnt - n).abs() as f32 * 0.08 - sym * 0.60
+            - (cnt - est).abs() as f32 * 0.18
+            + if cjk >= 3.0 { 0.25 } else if cjk >= 2.0 { 0.10 } else { 0.0 };
+        if std::env::var("SCANTEXT_DEBUG").is_ok() {
+            eprintln!("[ocr] n={} text={} conf={:.3} score={:.3} cells={:?}", n, r.text, r.conf, score,
+                r.chars.iter().map(|c| (c.text.clone(), (c.conf*100.0) as i32)).collect::<Vec<_>>());
+        }
         if best.as_ref().map_or(true, |(bs, _)| score > *bs) {
             best = Some((score, r));
         }

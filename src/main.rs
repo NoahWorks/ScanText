@@ -9,7 +9,7 @@ fn main() {
         "replace" => {
             // replace 输入 输出 x y w h 新文字 [auto|sans|serif|kai|fang] [--font 路径] [--orig 原文字]
             if args.len() < 9 {
-                eprintln!("用法: scan-text-ps replace 输入图 输出图 x y w h 新文字 [字体] [--font 路径] [--orig 原文字(缺省自动OCR)] [--rotate 度] [--glow 0-1] [--blur 像素] [--quality auto|fluid|balanced|extreme]");
+                eprintln!("用法: scan-text-ps replace 输入图 输出图 x y w h 新文字 [字体] [--font 路径] [--orig 原文字(缺省自动OCR)] [--rotate 度] [--glow 0-1] [--blur 像素] [--quality auto|fluid|balanced|extreme] [--export original|high|compressed]");
                 std::process::exit(2);
             }
             let mut img = image::open(&args[2]).expect("打开输入图失败").to_rgba8();
@@ -28,7 +28,7 @@ fn main() {
             let font = opt("--font");
             match replace_text(&mut img, b, &args[8], &p, font.as_deref()) {
                 Ok(r) => {
-                    save_img(&img, &args[3]).expect("保存失败");
+                    save_img_mode(&img, &args[3], opt("--export").as_deref().unwrap_or("original")).expect("保存失败");
                     println!("完成: 字色 #{:02x}{:02x}{:02x} 背景 #{:02x}{:02x}{:02x} 原字高 {} 新字高 {} \
                         笔画 {:.2}->{:.2} 字体 {}{} 匹配 {:.3} 倾斜 {:.2}°",
                         r.style.fg[0], r.style.fg[1], r.style.fg[2],
