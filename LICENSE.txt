@@ -1,0 +1,8 @@
+MIT OR Apache-2.0
+
+Content-aware erase algorithm inspired by PhotoCraft crates/algo (content_aware/inpaint), MIT OR Apache-2.0, Copyright (c) 2026 ArtCraft Team and the PhotoCraft contributors. ScanText implementation is original; no PhotoCraft code included.
+
+MI-GAN inpainting model (migan_pipeline_v2.onnx): MIT License,
+Copyright (c) 2024 Picsart AI Research (PAIR). Full text in models/LICENSE-MIGAN.txt.
+ONNX Runtime: MIT License, Copyright (c) Microsoft Corporation.
+DirectML: Copyright (c) Microsoft Corporation, redistributed per Microsoft terms.

@@ -1,0 +1,14 @@
+/target/
+/src-tauri/target/
+/dist/
+/vendor/
+/models/
+*.onnx
+*.dll
+*.exe
+*.zip
+*.jpg
+*.jpeg
+*.png
+*.pdf
+.env
