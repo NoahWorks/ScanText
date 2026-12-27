@@ -717,6 +717,9 @@ pub fn erase(img: &mut Img, b: BBox, fg_mask: &[bool], line: Option<([u8;3],&BgM
     let dil = if st.glow_radius > 0.8 {
         ((1.7*st.glow_radius).round() as i32).clamp(base, 7)
     } else { base };
+    // 构建24饱和底(蓝牌/彩招牌)模糊残留伸出笔画外更远,膨胀+2
+    let sat = st.bg.iter().max().unwrap().saturating_sub(*st.bg.iter().min().unwrap());
+    let dil = if sat > 60 { (dil + 2).min(8) } else { dil };
     erase_dilate(img, b, fg_mask, dil, line);
 }
 /// 内容感知填充(提炼自 PhotoCraft crates/algo 的 content_aware/inpaint
@@ -843,21 +846,61 @@ fn residue_sweep(img: &mut Img, b: BBox, hole: &[bool], w: usize, h: usize,
                 est.fg[2] as f32-est.bg[2] as f32];
     let denom = (axis[0]*axis[0]+axis[1]*axis[1]+axis[2]*axis[2]).max(1.0);
     if denom < 900.0 { return; } // 字色背景太接近不硬清
-    let near = dilate(hole, w, h, 2); // 构建20: 扩到洞外2px吃右缘残留,阈值仍只清近字芯
+    // 构建24: 饱和底(蓝牌)原字辉光/模糊残留常伸出洞外2-3px
+    // (末字右缘残留),清扫邻域扩到3px;连通域筛选防误清填充渐变
+    let sat0 = est.bg.iter().max().unwrap().saturating_sub(*est.bg.iter().min().unwrap());
+    let near = dilate(hole, w, h, if sat0 > 60 { 3 } else { 2 });
     // 先收集残留点,再扩散重涂(邻域非残留像素调和填充+平面混合),
     // 平面直涂会在渐变/眩光背景上成色块(车牌融合差根因之一)
     let mut residue = vec![false; w * h];
     for y in 0..h { for x in 0..w {
         if !near[y*w+x] { continue; }
         let (gx, gy) = (x0 + x as i32, y0 + y as i32);
-        if gx < b.x-2 || gx >= b.x+b.w+2 || gy < b.y-2 || gy >= b.y+b.h+2 { continue; }
+        let mgn = if sat0 > 60 { 3 } else { 2 };
+        if gx < b.x-mgn || gx >= b.x+b.w+mgn || gy < b.y-mgn || gy >= b.y+b.h+mgn { continue; }
         if gx < 0 || gy < 0 || gx >= img.width() as i32 || gy >= img.height() as i32 { continue; }
         let p = px(img, gx, gy); let bg_at = est.bg_model.at(gx, gy);
         let t = ((p[0] as f32-bg_at[0] as f32)*axis[0] + (p[1] as f32-bg_at[1] as f32)*axis[1]
             + (p[2] as f32-bg_at[2] as f32)*axis[2]) / denom;
-        if t > 0.82 { residue[y*w+x] = true; } // 只清近字芯残留,填充渐变不重涂
+        // 构建22: 饱和底残留白字t常0.6-0.8,0.82清不掉;0.58全清会把
+        // MI-GAN填充渐变涂成矩形(构建21实测)。改连通域筛选:候选
+        // thr0.62只清与洞芯相连的笔画形组件(填充率<0.78/面积受限),
+        // 大面积实心渐变组件保留;平坦底保持0.82直清
+        let sat = est.bg.iter().max().unwrap().saturating_sub(*est.bg.iter().min().unwrap());
+        let thr = if sat > 60 { 0.62 } else { 0.82 };
+        if t > thr { residue[y*w+x] = true; }
     }}
     if !residue.iter().any(|&v| v) { return; }
+    {   // 连通域筛选(饱和底): 只保留触洞芯的笔画形残留
+        let sat = est.bg.iter().max().unwrap().saturating_sub(*est.bg.iter().min().unwrap());
+        if sat > 60 {
+            let core = dilate(hole, w, h, 1);
+            let hole_area = hole.iter().filter(|&&v| v).count().max(1);
+            let mut seen = vec![false; w*h];
+            for start in 0..w*h {
+                if !residue[start] || seen[start] { continue; }
+                let mut stack = vec![start]; seen[start] = true;
+                let mut comp = Vec::new();
+                let (mut x0c, mut x1c, mut y0c, mut y1c) = (usize::MAX, 0usize, usize::MAX, 0usize);
+                let mut touches = false;
+                while let Some(i) = stack.pop() {
+                    comp.push(i);
+                    let (x, y) = (i % w, i / w);
+                    x0c = x0c.min(x); x1c = x1c.max(x); y0c = y0c.min(y); y1c = y1c.max(y);
+                    if core[i] { touches = true; }
+                    for (nx, ny) in [(x.wrapping_sub(1),y),(x+1,y),(x,y.wrapping_sub(1)),(x,y+1)] {
+                        if nx < w && ny < h { let ni = ny*w+nx;
+                            if residue[ni] && !seen[ni] { seen[ni] = true; stack.push(ni); } }
+                    }
+                }
+                let bbox_area = ((x1c+1-x0c)*(y1c+1-y0c)).max(1) as f32;
+                let fill = comp.len() as f32 / bbox_area;
+                let keep = touches && fill < 0.78 && comp.len() <= hole_area;
+                if !keep { for i in comp { residue[i] = false; } }
+            }
+            if !residue.iter().any(|&v| v) { return; }
+        }
+    }
     let mut buf: Vec<[f32;3]> = (0..w*h).map(|i| {
         let p = px(img, x0 + (i % w) as i32, y0 + (i / w) as i32);
         [p[0] as f32, p[1] as f32, p[2] as f32]
@@ -1472,7 +1515,13 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
     // 柔边/辉光: 模糊半径按最终尺度折算,避免缩小后仍糊成一团
     let blur_r = p.blur.map(|v| if fit.is_some() && fit.unwrap().1 < 34.0
         && lum(st.fg)>200.0 && lum(st.bg)<120.0 { v.max(0.45) } else { v }).unwrap_or_else(|| {
-        let base = (st.softness * st.ink.h as f32 * 0.028).clamp(0.15, 0.65);
+        // 构建24模仿原字边缘: 实拍模糊字边界带宽edge_w可达4px,
+        // 旧模糊上限0.65新字边缘比邻字锐利一圈一眼假;大字按
+        // edge_w折算模糊半径匹配邻字柔边,自查边界带宽再微调
+        let base = if fit.map_or(false, |(_, fh)| fh >= 30.0) {
+            (st.softness * st.ink.h as f32 * 0.028).clamp(0.15, 0.65)
+                .max((st.edge_w * 0.16).clamp(0.15, 1.10))
+        } else { (st.softness * st.ink.h as f32 * 0.028).clamp(0.15, 0.65) };
         // 小字辉光/模糊招牌: 新字重算法边缘更实,模糊下限抬高匹配邻字光晕
         if fit.is_some() && fit.unwrap().1 < 34.0 && lum(st.fg)>200.0 && lum(st.bg)<120.0 {
             base.max(0.60) // 发光小字PSF(1.05会把出字糊大一圈,Noah验收): 邻字过曝连片,锐字一眼假(办公出口)
@@ -1480,7 +1529,7 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
     }) * vscale.clamp(0.45, 1.15);
     let glow_amt = p.glow.unwrap_or_else(|| {
         // LED发光字: 亮字+暗底时采样辉光常被低估,新字边缘锐利无光晕
-        if lum(st.fg) > 200.0 && lum(st.bg) < 120.0 { st.glow.max(0.50) } else { st.glow }
+        if lum(st.fg) > 200.0 && lum(st.bg) < 120.0 { st.glow.clamp(0.30, 0.42) } else { st.glow }
     });
     let mut glow_mask = mask.clone();
     if glow_amt > 0.03 { blur_f(&mut glow_mask, mw, mh,
@@ -1586,10 +1635,18 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             // 辉光 alpha 已按半径衰减叠加;整字死色号在实拍里一眼假
             let light = (1.0 + st.light_gx * (dx - st.ink.x) as f32
                 + st.light_gy * (dy - st.ink.y) as f32).clamp(0.85, 1.15); // 全量光照校正有害,限幅(alpha<=0.3等效)
+            // 构建24梯度域简化融合(泊松思路自有实现): 保留擦除后
+            // 背景的高频细节(纹理/噪声梯度)叠回新字笔画,新字不再
+            // 是平滑色块贴在有纹理背景上;细节量随alpha衰减限幅
+            let nb = [px(img, dx - 1, dy), px(img, dx + 1, dy),
+                      px(img, dx, dy - 1), px(img, dx, dy + 1)];
             let mut c = [0u8; 3];
             for i in 0..3 {
+                let avg = (nb[0][i] as f32 + nb[1][i] as f32
+                    + nb[2][i] as f32 + nb[3][i] as f32) * 0.25;
+                let detail = ((base[i] as f32 - avg) * 0.55 * a).clamp(-14.0, 14.0);
                 c[i] = ((fg[i] as f32 * light).min(255.0) * alpha
-                    + base[i] as f32 * (1.0 - alpha) + grain)
+                    + base[i] as f32 * (1.0 - alpha) + grain + detail)
                     .clamp(0.0, 255.0) as u8;
             }
             img.put_pixel(dx as u32, dy as u32, Rgba([c[0], c[1], c[2], 255]));
@@ -2242,6 +2299,62 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
     } else { p };
     let orig: Vec<char> = p.orig_text.chars().collect();
     let new: Vec<char> = text.chars().collect();
+    // 构建24双行蓝牌拆行替换: 整牌当一行切格时字格高=整牌高,
+    // 新字跨两行、pitch被压窄、原字残留(实测新字高88跨上下行)。
+    // 结构判定(省份字+字母+字母数字串)+蓝底占比+框高宽比确认
+    // 双行牌后,上行(前2字)/下行(其余)分别按行框递归替换,
+    // 行内pitch/基线/字高各自校准,位置融合与残留清扫才成立。
+    if orig.len() == new.len() && orig.len() >= 6
+        && ('\u{4e00}'..='\u{9fff}').contains(&orig[0])
+        && orig[1].is_ascii_alphabetic()
+        && orig[2..].iter().all(|c| c.is_ascii_alphanumeric())
+        && b.h as f32 > b.w as f32 * 0.45 {
+        let (mut blue, mut tot) = (0usize, 0usize);
+        for y in b.y..b.y + b.h { for x in b.x..b.x + b.w {
+            let pxv = px(img, x, y); tot += 1;
+            if pxv[2] > 90 && pxv[2] as i32 - pxv[0] as i32 > 35 { blue += 1; }
+        }}
+        if tot > 0 && blue as f32 / tot as f32 >= 0.35 {
+            // 牌面范围由蓝底像素分位定: 用户框紧/偏时墨迹框会混入
+            // 牌外白背景或切掉末字,pitch偏移一格新字落邻字位置。
+            // 扩25%搜蓝底,2%-98%分位去噪点定牌面,再按行比例切。
+            let (ex, ey) = (b.w / 4, b.h / 4);
+            let (mut bxs, mut bys) = (Vec::new(), Vec::new());
+            for y in b.y - ey..b.y + b.h + ey { for x in b.x - ex..b.x + b.w + ex {
+                let pxv = px(img, x, y);
+                if pxv[2] > 90 && pxv[2] as i32 - pxv[0] as i32 > 35 {
+                    bxs.push(x); bys.push(y);
+                }
+            }}
+            bxs.sort_unstable(); bys.sort_unstable();
+            let pct = |v: &[i32], q: f32| -> i32 {
+                if v.is_empty() { 0 } else { v[((v.len() as f32 * q) as usize).min(v.len() - 1)] }
+            };
+            let (px0, px1) = (pct(&bxs, 0.02), pct(&bxs, 0.98));
+            let (py0, py1) = (pct(&bys, 0.02), pct(&bys, 0.98));
+            let (pw, ph) = ((px1 - px0).max(b.w / 2), (py1 - py0).max(b.h / 2));
+            let rows = [
+                (0usize, 2usize, BBox { x: px0 + (pw as f32 * 0.14) as i32,
+                    y: py0, w: (pw as f32 * 0.72) as i32, h: (ph as f32 * 0.44) as i32 }),
+                (2usize, orig.len(), BBox { x: px0,
+                    y: py0 + (ph as f32 * 0.44) as i32,
+                    w: pw, h: (ph as f32 * 0.56) as i32 }),
+            ];
+            let mut last: Option<Report> = None;
+            for (s, e, rb) in rows {
+                if orig[s..e] == new[s..e] { continue; }
+                let mut rp = p.clone();
+                rp.orig_text = orig[s..e].iter().collect();
+                let row_new: String = new[s..e].iter().collect();
+                let r = replace_text(img, rb, &row_new, &rp, custom_font)?;
+                last = Some(r);
+            }
+            if let Some(mut r) = last {
+                r.note = format!("双行蓝牌拆行替换; {}", r.note);
+                return Ok(r);
+            }
+        }
+    }
     if orig.len() == new.len() && orig.len() > 1 {
         let diff: Vec<usize> = (0..orig.len()).filter(|&i| orig[i] != new[i]).collect();
         if !diff.is_empty() {
@@ -2319,7 +2432,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 }
             }
             // 图标/logo混入墨迹框: cell_w与吸附字宽远超字高时,墨迹框含
-            // 图标致pitch虚大、改动字错位压邻字且原字没擦净(发光小字:
+            // 图标致pitch虚大、改动字错位压邻字且原字没擦净(办公入口:
             // pitch13.9/字宽17/字高12,真pitch约12)。按吸附字高重切格,
             // 左锚墨迹起点,图标落到末字格外。
             let (mut cells, mut snapped) = (cells, snapped);
@@ -2418,7 +2531,11 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             base_cx = base_cx.clamp(st.ink.x as f32, (st.ink.x + st.ink.w) as f32);
             base_cy = base_cy.clamp(b.y as f32 + b.h as f32 / 2.0 - median_h * 0.35,
                 b.y as f32 + b.h as f32 / 2.0 + median_h * 0.35);
-            cy_slope = cy_slope.clamp(-pitch * 0.12, pitch * 0.12);
+            // 构建24: 小pitch时吸附字心噪声使斜率符号翻转,末字被推偏
+            // 十余px;斜率钳制1.8px/字(约4度),真倾斜靠rotate补
+            cy_slope = cy_slope.clamp(-pitch * 0.07, pitch * 0.07)
+                .clamp(if pitch < 32.0 { -1.8 } else { -99.0 },
+                       if pitch < 32.0 { 1.8 } else { 99.0 });
             let mut notes: Vec<String> = Vec::new();
             notes.push(format!("质量档{} 校准样本{} 搜索密度{} 重试上限{} 超采样{:.0}x 像素上限{}万 并行{} {}",
                 qp.label, qp.calib_cells, qp.grid, qp.retry_rounds, qp.supersample,
@@ -2460,7 +2577,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 // 134(pitch102),新字大一号盖邻行;汉字近方形,高不超 pitch
                 // 字高硬顶按字形: 汉字方字 pitch*1.08;数字/字母高
                 // ≈1.6*pitch(车牌9被压到24px真高约40),放宽到2.1
-                let h_cap = if orig[i].is_ascii_alphanumeric() { pitch * 2.1 }
+                let h_cap = if orig[i].is_ascii_alphanumeric() { pitch * 1.65 }
                     else { pitch * 1.08 };
                 let fit_h = (median_h * calib.as_ref().map_or(1.0, |c| c.size_f))
                     .min(median_h * 1.05).min(h_cap);
@@ -2473,7 +2590,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 // 裁剪硬边界: 横向出字格1px,纵向只在吸附主行带内,
                 // 辉光再大不许盖图标/小字/邻行
                 // clip 与用户框选求交: 字格定位漂移时新字不许画到框外(车牌9画到框外)
-                let cx0 = (sub.x - 1).max(b.x - 2); let cy0 = sub.y.max(b.y - 2);
+                let cx0 = (sub.x - 1).max(b.x - 2); let cy0 = (sub.y - 4).max(b.y - 6);
                 let cx1 = (sub.x + sub.w + 1).min(b.x + b.w + 2);
                 let cy1 = (sub.y + sub.h).min(b.y + b.h + 2);
                 sp.clip = Some(BBox { x: cx0, y: cy0,
@@ -2533,7 +2650,8 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                      m.ink.y as f32 + m.ink.h as f32 / 2.0, area, mass, edge, m.edge_w)
                 };
                 // 邻字低阈值墨迹中位(与改动字同口径;小字沿用核心墨迹中位)
-                let (target_w, target_h) = if median_h >= 32.0 {
+                let bg_sat = st.bg.iter().max().unwrap().saturating_sub(*st.bg.iter().min().unwrap());
+                let (target_w, target_h) = if median_h >= 32.0 { let _ = bg_sat;
                     let (mut ws, mut hs) = (Vec::new(), Vec::new());
                     for &j in &stat_idx {
                         let c = cells[j];
@@ -2561,7 +2679,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 }
                 let (med_area, med_mass, med_edge, med_ew) =
                     (median_f(areas), median_f(masses), median_f(edges), median_f(ews));
-                let score_of = |mw: f32, mh: f32, ms: f32, area: f32, mass: f32, edge: f32, ew: f32| -> f32 {
+                let score_of = |mw: f32, mh: f32, ms: f32, area: f32, mass: f32, edge: f32, ew: f32, mcx: f32, mcy: f32| -> f32 {
                     // 简单字形(卡)面积天然低于邻字中位,只重罚超标(肉眼粗)
                     // 与极端偏低(发淡),不拿面积比硬凑 1.0
                     let asym = |r: f32| -> f32 {
@@ -2569,7 +2687,10 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                         if l > 0.14 { 1.6 * (l - 0.14) }
                         else if l < -0.60 { 0.8 * (-0.60 - l) } else { 0.0 }
                     };
-                    (mw - target_w).abs() / target_w.max(1.0)
+                    // 构建21位置惩罚: 新字中心偏离pitch/基线回归(车牌9偏低)
+                    ((mcx - (base_cx + pitch * i as f32)).abs()
+                        + (mcy - (base_cy + cy_slope * i as f32)).abs()) / pitch.max(1.0) * 0.5
+                    + (mw - target_w).abs() / target_w.max(1.0)
                         + (mh - target_h).abs() / target_h.max(1.0)
                         + (ms - median_stroke).abs() / median_stroke.max(1.0)
                         + if med_area > 0.0 { 0.45 * asym(area / med_area) } else { 0.0 }
@@ -2583,7 +2704,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 };
                 let (mut mw, mut mh, mut ms, mut mcx, mut mcy,
                      mut marea, mut mmass, mut medge, mut mew) = measure(img, sub);
-                let mut best_score = score_of(mw, mh, ms, marea, mmass, medge, mew);
+                let mut best_score = score_of(mw, mh, ms, marea, mmass, medge, mew, mcx, mcy);
                 notes.push(format!("自查{} 宽{:.0}({:.0}%) 高{:.0}({:.0}%) 笔画{:.2}({:.0}%) 面积比{:.2} 墨量比{:.2} 边缘{:.2}/{:.2} 边界带宽{:.2}/{:.2}px",
                     new[i], mw, (mw - target_w).abs() / target_w.max(1.0) * 100.0,
                     mh, (mh - target_h).abs() / target_h.max(1.0) * 100.0,
@@ -2605,10 +2726,15 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                     if !need { break; }
                     *img = snapshot.clone();
                     let mut sp2 = cur_sp.clone();
+                    // 构建24: 量测含原字残留时宽高虚大,照单收缩会把新字
+                    // 缩小一号;收缩下限按pitch/字高钳制,宁留残留待清扫
+                    let w_floor = if orig[i].is_ascii_alphanumeric() {
+                        (median_w * 0.70).max(pitch * 0.78)
+                    } else { median_w * 0.70 };
                     sp2.fit_w = Some((cur_sp.fit_w.unwrap_or(median_w) * target_w / mw)
-                        .clamp(median_w * 0.70, median_w * 1.35));
+                        .clamp(w_floor, (median_w * 1.35).max(w_floor)));
                     sp2.fit_h = Some((cur_sp.fit_h.unwrap_or(fit_h) * target_h / mh)
-                        .clamp(fit_h * 0.70, fit_h * 1.35));
+                        .clamp(fit_h * 0.85, fit_h * 1.35));
                     if let Some(w0) = cur_sp.weight {
                         sp2.weight = Some((w0 - (ms - median_stroke) / 2.0).clamp(-0.9, 0.6));
                     }
@@ -2637,7 +2763,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                     sp2.dy += ((base_cy + cy_slope * i as f32) - mcy).clamp(-1.5, 1.5);
                     report = replace_core(img, sub, &new[i].to_string(), &sp2, custom_font)?;
                     let (w2, h2, s2, cx2, cy2, a2, mm2, e2, ew2) = measure(img, sub);
-                    let sc2 = score_of(w2, h2, s2, a2, mm2, e2, ew2);
+                    let sc2 = score_of(w2, h2, s2, a2, mm2, e2, ew2, cx2, cy2);
                     notes.push(format!("重试{}{} 宽{:.0} 高{:.0} 笔画{:.2} 面积比{:.2} 分{:.2}",
                         new[i], round + 1, w2, h2, s2,
                         if med_area > 0.0 { a2 / med_area } else { 0.0 }, sc2));
@@ -2670,7 +2796,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             {
                 let slots: Vec<BBox> = diff.iter().map(|&i| BBox {
                     x: (base_cx + pitch * i as f32 - pitch / 2.0).round() as i32 - 1,
-                    y: cells[i].y, w: pitch.round() as i32 + 2, h: cells[i].h + 8 }).collect();
+                    y: cells[i].y - 4, w: pitch.round() as i32 + 2, h: cells[i].h + 12 }).collect();
                 // 只恢复框选行附近区域,不全图逐像素(大图几十MB性能)
                 let (rx0, ry0) = ((b.x - 8).max(0), (b.y - 8).max(0));
                 let (rx1, ry1) = ((b.x + b.w + 8).min(img.width() as i32),

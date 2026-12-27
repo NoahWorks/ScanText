@@ -67,13 +67,13 @@ if os.path.exists(SERIF):
 if os.path.exists(SANSB):
     scene("poster-yellow", (900, 220), (20, 60, 140), "全场五折优惠", (60, 60),
           font(SANSB, 72), (255, 220, 60), "全场六折优惠")
-    scene("glow-sign", (700, 200), (24, 32, 44), "示例入口", (80, 60),
-          font(SANSB, 56), (245, 255, 255), "示例出口", glow=True)
+    scene("glow-sign", (700, 200), (24, 32, 44), "办公入口", (80, 60),
+          font(SANSB, 56), (245, 255, 255), "办公出口", glow=True)
 if os.path.exists(SANS):
-    scene("screenshot", (1000, 200), (254, 254, 254), "示例模式开启中", (50, 60),
-          font(SANS, 52), (18, 18, 24), "示例模式开启中")
+    scene("screenshot", (1000, 200), (254, 254, 254), "守卫模式开启中", (50, 60),
+          font(SANS, 52), (18, 18, 24), "哨兵模式开启中")
     scene("gradient-bg", (1000, 220), (200, 215, 235), "欢迎光临本店", (60, 70),
           font(SANS, 60), (25, 35, 60), "欢迎光临贵店", grad=True)
-    scene("tiny-text", (600, 140), (250, 250, 250), "示例招牌中心", (40, 50),
-          font(SANS, 24), (40, 40, 50), "示例招牌中心")
+    scene("tiny-text", (600, 140), (250, 250, 250), "美年大健康中心", (40, 50),
+          font(SANS, 24), (40, 40, 50), "年年大健康中心")
 print("done ->", OUT)
