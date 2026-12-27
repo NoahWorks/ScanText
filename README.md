@@ -1,6 +1,14 @@
 # ScanText
 
+[![Release](https://img.shields.io/github/v/release/NoahWorks/ScanText)](https://github.com/NoahWorks/ScanText/releases)
+[![License](https://img.shields.io/github/license/NoahWorks/ScanText)](LICENSE.txt)
+[![Stars](https://img.shields.io/github/stars/NoahWorks/ScanText)](https://github.com/NoahWorks/ScanText/stargazers)
+
 轻量化、高性能、傻瓜式图片文字替换工具。把图片、扫描件、PDF 里的文字改掉，改后与原图融为一体——只改你选中的字，图标、小字、背景像素不动。
+
+## 下载安装
+
+到 [Releases](https://github.com/NoahWorks/ScanText/releases) 下载最新版 `ScanText-V2.1-Setup.exe`，双击安装（当前用户安装，无需管理员权限）；新版安装包直接覆盖旧版，设置保留。系统要求：Windows 10 1809+（WebView2）、内存 4GB 起，GPU 加速另需显存 2GB+，无独显自动走 CPU。
 
 ## 特点
 
