@@ -86,7 +86,7 @@ pub struct Params {
     pub alpha_erode: Option<f32>, pub alpha_gamma: Option<f32>, pub alpha_gain: Option<f32>,
     /// 加速方式 auto|gpu|cpu。GPU 路径预留: ONNX Runtime DirectML(Windows优先)
     /// /CUDA/WebGPU 执行 LaMa 擦字 FP16/INT8 轻量模型;无模型/无GPU 时 CPU 算法照常。
-    /// 设计门槛(Noah 定): 内存最低 4GB,GPU 加速档显存最低 2GB;
+    /// 设计门槛(产品定): 内存最低 4GB,GPU 加速档显存最低 2GB;
     /// 模型量化目标 INT8 约50-100MB/FP16 约100-200MB,分块推理控制在2GB显存内,
     /// 图片工作集与撤销/缓存(上限按256MB设计)在4GB内存内(均为预算估算,非实测)。
     pub accel: String,
@@ -274,7 +274,7 @@ pub fn sample_bg_model(img: &Img, b: BBox) -> BgModel {
         // 白牌背景采成橙/暗色,整行墨迹框随之爆掉。背景在框内占多数,
         // 先取框内主导色簇(量化16)为种子,占比太低才回退条带中位。
         // 边框加权: 发光字紧框内白辉光可占多数,纯看框内主导色会把
-        // 背景采成字色(办公吊牌翻车)。背景必在框边/角出现,边框像素
+        // 背景采成字色(发光吊牌翻车)。背景必在框边/角出现,边框像素
         // 权重x4,框内x1;白牌/截图白底边框亦为白,不受影响。
         let mut clusters: HashMap<(u8,u8,u8), (f32, Vec<[u8;3]>)> = HashMap::new();
         let mut inside_n = 0usize;
@@ -631,9 +631,9 @@ pub fn analyze_with(img: &Img, b: BBox, line: Option<([u8;3],&BgModel)>) -> (Sty
 
 /// 单字边缘吸附(PS 磁性套索的自动化): 逐像素按字色-背景色轴投影
 /// alpha,连通域聚类只取主字簇。框选面积过大含下行/小字/logo 时,
-/// 整格墨迹框会把它们全算进来(年年首字糊到体检、办公出字被小字
+/// 整格墨迹框会把它们全算进来(拼字首字糊到体检、发光字出字被小字
 /// 撑大压低);吸附后字格只包目标字。发光字辉光桥连主行与小字,
-/// 低阈值连通域高度超方形先验时逐级抬阈值断桥(办公 alpha0.65
+/// 低阈值连通域高度超方形先验时逐级抬阈值断桥(发光字 alpha0.65
 /// 主行 y691 h13 与小字 y704 分离)。返回主字簇墨迹框。
 pub fn snap_ink(img: &Img, cell: BBox, fg: [u8;3], bg_model: &BgModel) -> Option<BBox> {
     let (bw,bh)=(cell.w.max(1) as usize, cell.h.max(1) as usize);
@@ -867,7 +867,12 @@ fn residue_sweep(img: &mut Img, b: BBox, hole: &[bool], w: usize, h: usize,
         // thr0.62只清与洞芯相连的笔画形组件(填充率<0.78/面积受限),
         // 大面积实心渐变组件保留;平坦底保持0.82直清
         let sat = est.bg.iter().max().unwrap().saturating_sub(*est.bg.iter().min().unwrap());
-        let thr = if sat > 60 { 0.62 } else { 0.82 };
+        // 自研背景恢复(发光吊牌实测): 发光暗底浅色辉光残留 t 仅
+        // 0.03-0.20,0.82 阈值全漏、板上留浅色像素。发光暗底降到
+        // 0.10 迭代清扫(洞邻域内+字格硬边界,不伤邻字),原型验证
+        // 残留像素 2447->0;饱和底/平坦底保持原阈值防色块回归。
+        let glow_dark = lum(est.fg) > 200.0 && lum(est.bg) < 120.0;
+        let thr = if glow_dark { 0.10 } else if sat > 60 { 0.62 } else { 0.82 };
         if t > thr { residue[y*w+x] = true; }
     }}
     if !residue.iter().any(|&v| v) { return; }
@@ -991,7 +996,7 @@ pub fn erase_dilate(img: &mut Img, b: BBox, fg_mask: &[bool], dil_r: i32, line: 
             let p=px(img,gx,gy); let bg_at=est.bg_model.at(gx,gy);
             let t=((p[0] as f32-bg_at[0] as f32)*axis[0]+(p[1] as f32-bg_at[1] as f32)*axis[1]
                 +(p[2] as f32-bg_at[2] as f32)*axis[2])/denom;
-            let thr=if lum(est.fg)>200.0&&lum(est.bg)<120.0 {0.08} else {0.16}; // 发光字辉光残留阈值更低,完全挡住原字
+            let thr=if lum(est.fg)>200.0&&lum(est.bg)<120.0 {0.03} else {0.16}; // 发光辉光尾 t0.03起并入洞,浅色残留不漏(发光吊牌实测)
             if t>thr { expanded[y*w+x]=true; }
         }}
     }
@@ -1067,7 +1072,12 @@ pub fn erase_dilate(img: &mut Img, b: BBox, fg_mask: &[bool], dil_r: i32, line: 
     // 造成色块),纹理背景以 Coons/扩散为主续纹理
     {
         let (est, _) = analyze_with(img, b, line);
-        let plane_w = if est.bg_model.confidence > 0.7 && est.bg_model.noise < 9.0 {
+        // 背景恢复v2(发光吊牌实测判定一看擦过): 发光暗底扩散会把
+        // 辉光亮边缘抹进洞成平滑亮斑,平面光照须占绝对主导;
+        // 下包络平面+相关亮度噪声+洞外羽化才看不出补丁。
+        let glow_dark = lum(est.fg) > 200.0 && lum(est.bg) < 120.0;
+        let plane_w = if glow_dark { 0.92 }
+        else if est.bg_model.confidence > 0.7 && est.bg_model.noise < 9.0 {
             0.82 // 背景平面可信(白牌/发光吊牌): 以光照平面为主,防Coons边界污染色块
         } else { match est.bg_model.kind {
             "平坦纯色" => 0.85, "渐变" => 0.75, "轻纹理" => 0.45,
@@ -1094,14 +1104,20 @@ pub fn erase_dilate(img: &mut Img, b: BBox, fg_mask: &[bool], dil_r: i32, line: 
             }
         }}
     }
-    let bg_noise = analyze_with(img, b, line).0.bg_model.noise;
+    let est_f = analyze_with(img, b, line).0;
+    let bg_noise = est_f.bg_model.noise;
+    let glow_dark = lum(est_f.fg) > 200.0 && lum(est_f.bg) < 120.0;
+    // 羽化掩膜: 洞外3px渐隐融合辉光尾,硬边一眼是补丁
+    let support = if glow_dark { dilate(&hole, w, h, 3) } else { hole.clone() };
+    let mut alpha_m: Vec<f32> = hole.iter().map(|&v| if v {1.0} else {0.0}).collect();
+    if glow_dark { blur_f(&mut alpha_m, w, h, 2.2); }
     // 纹理: 洞外高频残差镜像回填 + 颗粒(颗粒强度按背景噪声,平坦截图不加灰)
     let orig: Vec<[f32; 3]> = (0..w * h).map(|i| {
         let p = px(img, x0 + (i % w) as i32, y0 + (i / w) as i32);
         [p[0] as f32, p[1] as f32, p[2] as f32]
     }).collect();
     for y in 0..h { for x in 0..w {
-        if !hole[y * w + x] { continue; }
+        if !support[y * w + x] { continue; }
         // 镜像采样洞外对应位置高频
         let mx = if x < w / 2 { (w - 1 - x).min(w - 1) } else { (w - 1 - x).max(0) };
         let my = if y < h / 2 { (h - 1 - y).min(h - 1) } else { (h - 1 - y).max(0) };
@@ -1115,13 +1131,22 @@ pub fn erase_dilate(img: &mut Img, b: BBox, fg_mask: &[bool], dil_r: i32, line: 
                 c[i] += (hp * 0.8).clamp(-12.0, 12.0);
             }
         }
-        let g = grain_at(x0 + x as i32, y0 + y as i32, (bg_noise * 0.9).clamp(0.15, 5.0));
+        // 发光暗底颗粒限幅: 噪声统计被辉光污染虚高,满幅成斑驳补丁;
+        // 相关亮度噪声小幅(原型实测约1.4)才与板面颗粒一致
+        let gamp = if glow_dark { (bg_noise * 0.35).clamp(0.3, 1.8) }
+                   else { (bg_noise * 0.9).clamp(0.15, 5.0) };
+        let g = grain_at(x0 + x as i32, y0 + y as i32, gamp);
         let (ix, iy) = (x0 + x as i32, y0 + y as i32);
         if ix >= 0 && iy >= 0 && ix < img.width() as i32 && iy < img.height() as i32 {
+            let a = alpha_m[y * w + x].clamp(0.0, 1.0);
+            let o = orig[y * w + x];
+            // 羽化带填充值取光照平面(洞外buf是原图辉光,不能直用)
+            let fill = if hole[y * w + x] { c } else {
+                est_f.bg_model.at_f(ix, iy) };
             img.put_pixel(ix as u32, iy as u32, Rgba([
-                (c[0] + g).clamp(0.0, 255.0) as u8,
-                (c[1] + g).clamp(0.0, 255.0) as u8,
-                (c[2] + g).clamp(0.0, 255.0) as u8, 255]));
+                (o[0] * (1.0 - a) + (fill[0] + g) * a).clamp(0.0, 255.0) as u8,
+                (o[1] * (1.0 - a) + (fill[1] + g) * a).clamp(0.0, 255.0) as u8,
+                (o[2] * (1.0 - a) + (fill[2] + g) * a).clamp(0.0, 255.0) as u8, 255]));
         }
     }}
     residue_sweep(img, b, &hole, w, h, x0, y0, line);
@@ -1470,7 +1495,7 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             .clamp(0.85, 1.35);
         let final_w = fw.min(fh * aspect * stretch_cap);
         // 实拍透视小字邻字宽高比可低至0.6,横压下限0.85会把新字压矮
-        // (办公出高10 vs邻18);小字放宽到0.62匹配透视,大字保持0.85
+        // (发光字出高10 vs邻18);小字放宽到0.62匹配透视,大字保持0.85
         // 宽字形(誠/麵)横压下限0.85会连带降高变小;大字放宽到0.72
         // 保字高对齐邻字,宁横压不矮一截(海报溢格/偏小根因之一)
         let squeeze_floor = if fh < 34.0 { 0.62 } else { 0.72 };
@@ -1503,7 +1528,7 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             let cap = if fh >= 30.0 { 0.20 } else { 0.24 };
             let target = p.fit_stroke.unwrap_or(st.stroke).min(fh * cap).max(1.1);
             let eff = cur_stroke * vscale;
-            let hi = if fh >= 30.0 { 1.15 } else if lum(st.fg)>200.0 && lum(st.bg)<120.0 { 0.85 } else { 0.35 }; // 发光小字邻字过曝连片,字重上限0.35回填发灰(办公出)
+            let hi = if fh >= 30.0 { 1.15 } else if lum(st.fg)>200.0 && lum(st.bg)<120.0 { 0.85 } else { 0.35 }; // 发光小字邻字过曝连片,字重上限0.35回填发灰(发光字出)
             ((target - eff) / (2.0 * vscale.max(0.3))).clamp(-0.5, hi)
         }
         None => {
@@ -1524,7 +1549,7 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
         } else { (st.softness * st.ink.h as f32 * 0.028).clamp(0.15, 0.65) };
         // 小字辉光/模糊招牌: 新字重算法边缘更实,模糊下限抬高匹配邻字光晕
         if fit.is_some() && fit.unwrap().1 < 34.0 && lum(st.fg)>200.0 && lum(st.bg)<120.0 {
-            base.max(0.60) // 发光小字PSF(1.05会把出字糊大一圈,Noah验收): 邻字过曝连片,锐字一眼假(办公出口)
+            base.max(0.60) // 发光小字PSF(1.05会把出字糊大一圈,实测验收): 邻字过曝连片,锐字一眼假(发光出口)
         } else if fit.is_some() && fit.unwrap().1 < 30.0 { base.max(0.30) } else { base }
     }) * vscale.clamp(0.45, 1.15);
     let glow_amt = p.glow.unwrap_or_else(|| {
@@ -1667,7 +1692,7 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
     let (sst, _smask) = analyze_with(orig_img, src, line);
     let (dst_st, dst_mask) = analyze_with(img, dst, line);
     // 硬边界快照: 字格外像素最后逐字节恢复,擦除膨胀/绘制外扩
-    // 一律不许影响下行/邻字(年年体检被糊根因)
+    // 一律不许影响下行/邻字(拼字体检被糊根因)
     let outside_snapshot = img.clone();
     if sst.ink.w < 2 || sst.ink.h < 3 || dst_st.ink.w < 2 { return None; } // 扫描小数字墨迹仅数像素,门槛过高拼字误判失败
     // alpha: 像素在 bg->fg 轴上的投影(红字/发光字都适用)
@@ -1748,7 +1773,7 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
     // 用背景色+局部纹理颗粒覆盖(只动目标格,不碰邻字)
     {
         let mut seed = 246813579u32;
-        // 只清目标格内: 扩到格外会擦伤下一行/邻字(年年大健康体字被擦
+        // 只清目标格内: 扩到格外会擦伤下一行/邻字(拼字大健康体字被擦
         // 就是这处+4扩散)。残点靠格内清理+擦除膨胀解决,不越界。
         for dy in 0..dst.h { for dx in 0..dst.w {
             let (ix, iy) = (dst.x + dx, dst.y + dy);
@@ -1824,7 +1849,7 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
             img.put_pixel(ix as u32, iy as u32, p);
         }
     }
-    // 旧字底横残留清理(年年首字底线多余部分根因): 目标旧字(美)比
+    // 旧字底横残留清理(拼字首字底线多余部分根因): 目标旧字(美)比
     // 吸附主行带高,底横落在字格下沿外,擦除被字格裁掉、格外恢复又把
     // 它原样保留。只清与旧字主簇相连、伸出字格下沿<=6px的fg连通域,
     // 横向锁死字格内,下行独立笔画不相连不受影响。
@@ -2080,7 +2105,7 @@ pub fn calibrate_line(img: &Img, cells: &[(BBox, char)], median_h: f32, allowed:
                 if l > 0.0 { 2.2 * l * l } else { 1.1 * l * l }
             };
             // 光晕超标重罚: blur 选满时像素 MSE 反而更低,但字边多一圈
-            // 灰色阴影(哨兵模式实测光晕比 0.42-0.56 vs 邻字 0.24)
+            // 灰色阴影(替换字模式实测光晕比 0.42-0.56 vs 邻字 0.24)
             let halo_ratio = (rhalo * scale_a / thalo.max(1.0)).max(0.05);
             let halo_pen = 0.80 * (halo_ratio - 1.05).max(0.0).powi(2)
                 + 4.0 * (re - te).max(0.0).powi(2);
@@ -2366,7 +2391,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             } else { b };
             let (mut st, fg_mask) = analyze(img, b);
             // 主行带裁剪: 框含下一行顶部/下方小字时 ink.h 虚高,字格高含
-            // 下一行致拼字基线错位、擦除伤下行(年年体字糊/办公小字)。
+            // 下一行致拼字基线错位、擦除伤下行(拼字体字糊/发光字小字)。
             // 行投影找峰值行所在墨带,低行间隙>=2 即断带,只保留主行。
             {
                 let bw0=b.w.max(1) as usize; let bh0=b.h.max(1) as usize;
@@ -2397,7 +2422,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 if i == n { return st.ink.x + st.ink.w; }
                 let expect = st.ink.x as f32 + cell_w * i as f32;
                 // 列投影谷底吸附: 窗口/惩罚经三图实测,收窄会让拼字源格
-                // 切窄变形(年年大健康),保持 0.32 窗口+距离惩罚
+                // 切窄变形(拼字大健康),保持 0.32 窗口+距离惩罚
                 let lo = (expect - cell_w * 0.32) as i32;
                 let hi = (expect + cell_w * 0.32) as i32;
                 let mut best = expect as i32;
@@ -2432,7 +2457,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 }
             }
             // 图标/logo混入墨迹框: cell_w与吸附字宽远超字高时,墨迹框含
-            // 图标致pitch虚大、改动字错位压邻字且原字没擦净(办公入口:
+            // 图标致pitch虚大、改动字错位压邻字且原字没擦净(发光小字示例:
             // pitch13.9/字宽17/字高12,真pitch约12)。按吸附字高重切格,
             // 左锚墨迹起点,图标落到末字格外。
             let (mut cells, mut snapped) = (cells, snapped);
@@ -2559,7 +2584,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 // 原字拼字优先: 新字在原行已有同字
                 if let Some(j) = (0..n).find(|&j| j != i && orig[j] == new[i] && !diff.contains(&j)) {
                     // 拼字硬锁pitch槽: 只许在目标字槽内绘制/擦除,槽外
-                    // glyph_copy逐字节恢复,邻字/下行零变化(年年边界)
+                    // glyph_copy逐字节恢复,邻字/下行零变化(拼字边界)
                     let slot = BBox { x: (base_cx + pitch * i as f32 - pitch / 2.0).round() as i32,
                         y: sub.y, w: pitch.round() as i32, h: sub.h };
                     if let Some(r) = glyph_copy_at(&orig_img, img, cells[j], slot, Some((st.fg,&st.bg_model)), Some((base_cx + pitch * i as f32, base_cy + cy_slope * i as f32))) {

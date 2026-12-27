@@ -233,7 +233,7 @@ pub fn segment_cells_n(img: &Img, b: BBox, force_n: Option<usize>) -> (Vec<BBox>
     let extent = (x_hi + 1 - x_lo) as f32;
     let ink_h = st.ink.h.max(8) as f32;
     // 估字数: pitch 先验≈字高(汉字方字),谷底墨量越低越像字间
-    // 发光小字 ink_h 含辉光+下行虚高(办公入口22真高约13,extent58
+    // 发光小字 ink_h 含辉光+下行虚高(发光小字示例22真高约13,extent58
     // 估3字真4字);小字 pitch 先验按 ink_h*0.68 估字数
     let pitch_prior = if ink_h < 30.0 { ink_h * 0.68 } else { ink_h };
     let n0 = (extent / pitch_prior).round().clamp(1.0, 40.0) as i32;
@@ -399,7 +399,7 @@ fn crop_lum(img: &Img, cell: BBox, pad: i32, mode: u8) -> Crop {
 
 /// 框选整行自动识别原文字。accel: auto|gpu|cpu。
 /// 小字超分变体(构建19): alpha图3x最近邻放大+白边,PP-OCR对
-/// 极小发光字(办公入口14px)双线性缩到48高会糊掉笔画,像素级
+/// 极小发光字(发光小字示例14px)双线性缩到48高会糊掉笔画,像素级
 /// 放大保留边缘台阶供模型识别。
 fn crop_upscale(base: &Crop, f: usize, border: usize) -> Crop {
     let (w, h) = (base.w * f + border * 2, base.h * f + border * 2);
@@ -413,7 +413,7 @@ fn crop_upscale(base: &Crop, f: usize, border: usize) -> Crop {
     Crop { w, h, rgb }
 }
 
-/// 横向拉伸变体(构建20): 透视/紧框下字格窄于字高(办公入口pitch14
+/// 横向拉伸变体(构建20): 透视/紧框下字格窄于字高(发光小字示例pitch14
 /// vs高22),PP-OCR按方字训练会把办+公粘成#;拉伸1.5/2x恢复方字
 /// 比例再识别。gamma变体: alpha^2/^3细化过曝粘连笔画芯。
 fn crop_stretch(base: &Crop, fx: f32) -> Crop {
@@ -557,7 +557,7 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
         crops.push(crop_vstretch(&crop_scale2(&alpha_line), 1.25));
     }
     let line_variants = crops.len();
-    // 构建22等距字格: 切格受图标/辉光干扰宽度乱(办公9/17/12/20),
+    // 构建22等距字格: 切格受图标/辉光干扰宽度乱(发光字9/17/12/20),
     // 汉字整行pitch应等距;等分line_box逐字变体并入投票
     let eq_cells: Vec<BBox> = (0..n).map(|i| {
         let x0 = line_box.x + (line_box.w as f32 * i as f32 / n as f32).round() as i32;
@@ -639,7 +639,7 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
         for (ki, (t, c)) in cands.iter().map(|x| (&x.0, &x.1)).enumerate() {
             let cnt = t.chars().count();
             let mut score = if cnt == 1 { *c } else if cnt == 0 { 0.0 } else { c * 0.55 };
-            // 构建21: ?/符号占位高置信会劫持逐字投票(办公??6?),重罚
+            // 构建21: ?/符号占位高置信会劫持逐字投票(发光字??6?),重罚
             if t.chars().next().map_or(false, |ch| !ch.is_alphanumeric()) { score *= 0.25; }
             // 构建22等距格变体只作补充证据打折,防拉丁碎片劫持汉字行
             if ki >= 11 { score *= 0.82; }
@@ -659,7 +659,7 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
         let agree = res.iter().take(line_variants).filter(|(t2, _)| t2 == t).count() as f32;
         let base = if cnt == n { *c } else if cnt == 0 { 0.0 }
             else { c * (1.0 - (cnt as f32 - n as f32).abs() / (n as f32 + 2.0)) };
-        // 构建20: 汉字行里符号/拉丁碎片多为误读(#=办公粘连),汉字占比
+        // 构建20: 汉字行里符号/拉丁碎片多为误读(#=发光字粘连),汉字占比
         // 加分、符号重罚,让办业入品类候选胜过#业入口高置信碎片
         let cjk = t.chars().filter(|ch| ('\u{4e00}'..='\u{9fff}').contains(ch)).count() as f32;
         let sym = t.chars().filter(|ch| !ch.is_alphanumeric()).count() as f32;
