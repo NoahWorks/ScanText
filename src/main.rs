@@ -112,6 +112,29 @@ fn main() {
                 Err(e) => { eprintln!("{e}"); std::process::exit(1); }
             }
         }
+        "selftest" => {
+            // 构建29自复检: 合成图整行替换后框外逐像素零变化才算过
+            let mut img = image::RgbaImage::from_pixel(320, 96, image::Rgba([245,245,245,255]));
+            let b = BBox { x: 40, y: 30, w: 240, h: 40 };
+            let mut p = Params::default(); p.orig_text = "办公入口".into();
+            // 先在图上画原字(用替换本身在空白底生成参考)
+            let _ = replace_text(&mut img, b, "办公入口", &p, None);
+            let before = img.clone();
+            let mut p2 = Params::default(); p2.orig_text = "办公入口".into();
+            match replace_text(&mut img, b, "办公出口", &p2, None) {
+                Ok(_) => {
+                    let mut outside = 0usize;
+                    for (x, y, px) in img.enumerate_pixels() {
+                        let inside = (x as i32) >= b.x - 2 && (x as i32) < b.x + b.w + 2
+                            && (y as i32) >= b.y - 2 && (y as i32) < b.y + b.h + 2;
+                        if !inside && px.0 != before.get_pixel(x, y).0 { outside += 1; }
+                    }
+                    println!("selftest 框外变化像素={outside} {}", if outside == 0 { "PASS" } else { "FAIL" });
+                    if outside > 0 { std::process::exit(1); }
+                }
+                Err(e) => { eprintln!("selftest FAIL: {e}"); std::process::exit(1); }
+            }
+        }
         _ => {
             println!("ScanText PS 图片/扫描件/PDF 文字替换\n  serve [端口]                          启动界面(默认8765)\n  replace 输入 输出 x y w h 新文字 [字体] [--orig 原文字]  命令行替换\n  analyze 输入 x y w h [原文字]          采样字色/笔画/倾斜/字体\n  pdf 输入.pdf 输出目录 [dpi]            PDF 逐页渲染成图\n  export-pdf 输出.pdf 图片...            图片合成 PDF\n  ocr-line 输入 x y w h                 框选整行自动识别原文字(内置PP-OCR)\n  ocr 输入                              OCR识别(tesseract回退)");
         }
