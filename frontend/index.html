@@ -3,15 +3,15 @@
 <title>ScanText V2.1</title>
 <style>
 /* 设计北极星：安静精准的改字工具，首屏即工作区，动效只服务反馈。
-   oil-ui: CSS-first 定制缓动 cubic-bezier(0.22,1,0.36,1)，退场更短；
+   oil-ui: CSS-first 定制缓动 cubic-bezier(0.16,1,0.3,1)，退场更短；
    ux-ui: token 按意图命名，控件八态；desktop-simplification: 次要折叠、文案审计。 */
 :root{
   --surface:#fff;--surface-muted:#fafafa;--stage:#ececee;--text:#18181b;--muted:#71717a;
   --border:#e4e4e7;--border-strong:#d4d4d8;--accent:#18181b;--on-accent:#fff;
   --sel:#2563eb;--warn-bg:#fffbeb;--warn-border:#fde68a;--warn-text:#92400e;
   --ok:#15803d;--danger:#b91c1c;
-  --ease:cubic-bezier(.22,1,.36,1);--ease-out:cubic-bezier(.4,0,1,1);
-  --t-fast:120ms;--t:200ms;--t-slow:320ms;
+  --ease:cubic-bezier(.16,1,.3,1);--ease-out:cubic-bezier(.4,0,1,1);
+  --t-fast:120ms;--t:200ms;--t-slow:300ms;
   --radius:8px;--shadow:0 8px 28px rgba(0,0,0,.14);
 }
 *{box-sizing:border-box}html,body{height:100%}
@@ -37,7 +37,7 @@ header .sp{flex:1}
 #tabs button{border:0;background:transparent;color:#52525b;padding:4px 12px;border-radius:6px}
 #tabs button:hover{background:#e9e9ec}
 #tabs button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
-#busy{position:absolute;left:0;bottom:-1px;height:2px;width:0;background:var(--sel);opacity:0;transition:width var(--t-slow) var(--ease),opacity var(--t) var(--ease)}
+#busy{position:absolute;left:0;bottom:-1px;height:2px;width:0;background:var(--sel);opacity:0;transition:width 900ms linear,opacity var(--t) var(--ease)}
 #busy.on{width:72%;opacity:1}#busy.done{width:100%;opacity:0;transition:width 160ms var(--ease),opacity 240ms var(--ease-out) 80ms}
 /* 侧栏：定宽内层+外层裁切，收放零文字挤压 */
 main{flex:1;display:flex;min-height:0}
@@ -69,6 +69,17 @@ section.on{display:flex;animation:pageIn var(--t-slow) var(--ease)}
 .card span{font-size:12px;color:var(--muted);line-height:1.7}
 .steps{max-width:920px;background:var(--surface);border:1px solid var(--border);border-radius:12px;padding:18px 22px;font-size:13px;line-height:2;color:#3f3f46}
 .steps b{color:var(--text)}
+#welcome.leaving{opacity:0;transform:scale(.98);transition:opacity 250ms var(--ease),transform 250ms var(--ease)}
+#sel.done{border-color:var(--ok);background:rgba(21,128,61,.14);animation:selDone 520ms var(--ease)}
+@keyframes selDone{0%{box-shadow:0 0 0 0 rgba(21,128,61,.5)}100%{box-shadow:0 0 0 14px rgba(21,128,61,0)}}
+button.on,button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
+button:not(:disabled):hover{box-shadow:0 1px 4px rgba(0,0,0,.08)}
+canvas{transition:width 150ms var(--ease);transform-origin:0 0}
+#exportBox{display:grid;grid-template-rows:1fr;transition:grid-template-rows var(--t) var(--ease)}
+#exportBox>.inner{overflow:hidden;min-height:0}
+#exportBox.closed{grid-template-rows:0fr}
+input[type=checkbox],input[type=radio]{transition:transform var(--t-fast) var(--ease)}
+input[type=checkbox]:active,input[type=radio]:active{transform:scale(.9)}
 /* 编辑页 */
 #editor{flex-direction:row}
 #stage{flex:1;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:24px;background:var(--stage);min-width:0}
@@ -179,7 +190,7 @@ footer .sp{flex:1}
 <div id="warn" role="alert"></div>
 <div id="pagesWrap" style="display:none"><label>PDF 页</label><div id="pages"></div></div>
 <div><label for="orig">原文字（框选后自动识别，可修正）</label><input type="text" id="orig" placeholder="框选后自动识别"></div>
-<div><label for="text">新文字</label><input type="text" id="text" placeholder="例如：新文字"></div>
+<div><label for="text">新文字</label><input type="text" id="text" placeholder="例如：办公出口"></div>
 <button id="apply" class="primary" disabled>替换文字</button>
 <div class="row"><button id="undo" disabled>撤销</button><button id="ocrBtn" disabled>重新识别原文字</button></div>
 <div><label>像素级放大（800%-1600% 最近邻不模糊）</label>
@@ -194,9 +205,9 @@ footer .sp{flex:1}
 <div id="cmpBox"><label>改前 / 改后对比（拖滑杆，或按住按钮看原图）</label>
 <input type="range" id="cmp" min="0" max="100" value="100">
 <button id="flash" style="width:100%">按住看改前</button></div>
-<div><label>导出格式</label><div class="row">
-<button data-exp="png">PNG</button><button data-exp="jpg">JPG</button><button data-exp="pdf">PDF</button>
-</div></div>
+<div id="exportBox" class="closed"><div class="inner"><label>导出格式</label><div class="row">
+<button data-exp="png">PNG</button><button data-exp="jpg">JPG</button><button data-exp="pdf">PDF</button></div><label>导出质量（默认原图，自动去除定位/EXIF信息）</label><div class="row"><select id="expQuality"><option value="original">原图质量</option><option value="high">高质量</option><option value="compressed">压缩图</option></select>
+</div><div style="font-size:11px;color:#71717a;line-height:1.7;margin-top:6px">导出重新编码，不复制源文件元数据：定位、EXIF、设备信息默认去除。</div></div></div>
 <details><summary>快捷键与说明</summary>
 <kbd>Ctrl+O</kbd> 打开 · <kbd>Ctrl+S</kbd> 导出 · <kbd>Ctrl+Z</kbd> 撤销 · <kbd>Ctrl+B</kbd> 侧栏 · <kbd>Ctrl++</kbd>/<kbd>Ctrl+-</kbd> 像素缩放 · <kbd>Ctrl+0</kbd> 适应<br>
 字色、字号、笔画、倾斜、辉光由程序采样原文自动匹配；同字优先拼原图字形。
@@ -279,7 +290,7 @@ $('tabEditor').onclick=$('navEditor').onclick=()=>go('editor');
 $('cardEdit').onclick=()=>{markWelcomed();go('editor');};
 $('navSettings').onclick=()=>{go('settings');$('navSettings').classList.add('on');};
 $('navHelp').onclick=$('cardHelp').onclick=()=>{go('welcome');$('helpBox').scrollIntoView({behavior:'smooth'});};
-$('startBtn').onclick=()=>{markWelcomed();go('editor');};
+$('startBtn').onclick=()=>{markWelcomed();const w=$('welcome');w.classList.add('leaving');setTimeout(()=>{w.classList.remove('leaving');go('editor');},250);};
 $('openBtn').onclick=$('cardOpen').onclick=()=>{markWelcomed();$('file').click();};
 $('sbBtn').onclick=()=>document.body.classList.toggle('sb-off');
 async function api(path,payload){
@@ -305,7 +316,7 @@ function show(b64,keepBefore){
   if(!keepBefore){beforeB64="";$('cmpBox').className='';$('cmp').value=100;setCompare();}
   img.onload=()=>{cv.width=img.naturalWidth;cv.height=img.naturalHeight;ctx.drawImage(img,0,0);
     $('wrap').style.display='block';$('empty').style.display='none';
-    $('saveBtn').disabled=false;$('ocrBtn').disabled=false;
+    $('saveBtn').disabled=false;$('exportBox').classList.remove('closed');$('ocrBtn').disabled=false;
     $('stSize').textContent=img.naturalWidth+' × '+img.naturalHeight;applyZoom();};
   img.src='data:image/png;base64,'+b64;
 }
@@ -370,7 +381,7 @@ cv.onmousedown=e=>{drag=pos(e);};
 cv.onmousemove=e=>{if(!drag)return;const p=pos(e);
   box={x:Math.min(drag.x,p.x),y:Math.min(drag.y,p.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)};
   drawSel();$('apply').disabled=!(box.w>3&&box.h>3&&$('text').value);};
-window.addEventListener('mouseup',()=>{if(drag&&box&&box.w>3&&box.h>3){sel.classList.remove('pulse');void sel.offsetWidth;sel.classList.add('pulse');
+window.addEventListener('mouseup',()=>{if(drag&&box&&box.w>3&&box.h>3){sel.classList.remove('pulse','done');void sel.offsetWidth;sel.classList.add('pulse','done');setTimeout(()=>sel.classList.remove('done'),560);
   autoOcr();}drag=null;});
 async function autoOcr(){
   if(!box||!curB64)return;
@@ -434,7 +445,7 @@ async function exportAs(fmt){
   if(fmt==='jpg'){
     const c=document.createElement('canvas');c.width=cv.width;c.height=cv.height;
     c.getContext('2d').drawImage(img,0,0);
-    download(c.toDataURL('image/jpeg',0.95),base+'.jpg');
+    download(c.toDataURL('image/jpeg',({original:0.98,high:0.95,compressed:0.80})[$('expQuality').value]||0.98),base+'.jpg');
   }else download('data:image/png;base64,'+curB64,base+'.png');
   msg('已导出 '+fmt.toUpperCase(),'ok');toast('已导出 '+fmt.toUpperCase());
 }
