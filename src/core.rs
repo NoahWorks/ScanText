@@ -1,6 +1,9 @@
-//! ScanText V2.1 - 图片/扫描件/PDF 文字替换,改后与原图融合
+//! 摹字 MoType V2.1 - 图片/扫描件/PDF 文字替换,改后与原图融合
 //! 流水线: 采样字色/背景/笔画/倾斜/辉光 -> 仅擦原字笔画掩膜(调和修复+纹理)
 //! -> 超采样渲染新字(字重/字距/旋转/辉光匹配) -> 颗粒融合合成
+//! 模块分工: core 采样/擦字/渲染/合成与本地服务, ocr 识别原文字,
+//! gpu 擦字模型推理(失败回退 CPU), hand 手写页。拆开是为了
+//! 识别/模型出问题时不拖垮替换主流程, 也方便单独测。
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use image::{DynamicImage, ImageBuffer, Rgba};
 use std::collections::HashMap;
@@ -11,6 +14,10 @@ use std::sync::Arc;
 pub mod gpu;
 #[path = "ocr.rs"]
 pub mod ocr;
+#[path = "hand.rs"]
+pub mod hand;
+#[path = "engine.rs"]
+pub mod engine;
 
 pub type Img = ImageBuffer<Rgba<u8>, Vec<u8>>;
 
@@ -86,7 +93,7 @@ pub struct Params {
     pub alpha_erode: Option<f32>, pub alpha_gamma: Option<f32>, pub alpha_gain: Option<f32>,
     /// 加速方式 auto|gpu|cpu。GPU 路径预留: ONNX Runtime DirectML(Windows优先)
     /// /CUDA/WebGPU 执行 LaMa 擦字 FP16/INT8 轻量模型;无模型/无GPU 时 CPU 算法照常。
-    /// 设计门槛(Noah 定): 内存最低 4GB,GPU 加速档显存最低 2GB;
+    /// 设计门槛(产品定): 内存最低 4GB,GPU 加速档显存最低 2GB;
     /// 模型量化目标 INT8 约50-100MB/FP16 约100-200MB,分块推理控制在2GB显存内,
     /// 图片工作集与撤销/缓存(上限按256MB设计)在4GB内存内(均为预算估算,非实测)。
     pub accel: String,
@@ -497,7 +504,7 @@ pub fn analyze_with(img: &Img, b: BBox, line: Option<([u8;3],&BgModel)>) -> (Sty
     }
     let mut best: Vec<[u8; 3]> = vec![[0, 0, 0]];
     let mut best_score = -1i64;
-    // 蓝底白字(车牌/蓝招牌): B主导饱和底时字色在亮端,框内阴影/
+    // 蓝底白字(蓝底白字牌面/蓝招牌): B主导饱和底时字色在亮端,框内阴影/
     // 牌外暗区色距更大却不是字,按色距选桶会把字色采成深灰致
     // 替换字发黑错位。此时暗桶重罚,亮桶优先(黄底黑字B不主导,不受影响)
     for (_, v) in &buckets {
@@ -723,7 +730,7 @@ pub fn erase(img: &mut Img, b: BBox, fg_mask: &[bool], line: Option<([u8;3],&BgM
     erase_dilate(img, b, fg_mask, dil, line);
 }
 /// 内容感知填充(提炼自 PhotoCraft crates/algo 的 content_aware/inpaint
-/// 思路,MIT OR Apache-2.0,见 README 致谢;此处为 ScanText 自有实现,
+/// 思路,MIT OR Apache-2.0,见 README 致谢;此处为 摹字 MoType 自有实现,
 /// 不依赖 PhotoCraft 代码): 边界优先的 exemplar patch 填充,
 /// 源 patch 必须全为已知像素,防把邻字笔画抄进洞里。
 /// 纹理背景(照片/招牌光照渐变)比调和扩散更能续上纹理;
@@ -837,7 +844,7 @@ pub fn content_aware_fill(img: &mut Img, hole_pts: &[(i32, i32)], fg: [u8; 3], b
 }
 
 /// 擦后残留二遍清扫(构建19): 填充后逐像素复查洞邻域,仍呈字色的
-/// 像素(车牌白字4残留/发光辉光环)按位置背景平面重涂。只在洞膨胀
+/// 像素(蓝底白字牌面白字4残留/发光辉光环)按位置背景平面重涂。只在洞膨胀
 /// 3px且字格+2px内,不伤邻字;新字在擦除后绘制,不受影响。
 fn residue_sweep(img: &mut Img, b: BBox, hole: &[bool], w: usize, h: usize,
                  x0: i32, y0: i32, line: Option<([u8;3],&BgModel)>) {
@@ -851,7 +858,7 @@ fn residue_sweep(img: &mut Img, b: BBox, hole: &[bool], w: usize, h: usize,
     let sat0 = est.bg.iter().max().unwrap().saturating_sub(*est.bg.iter().min().unwrap());
     let near = dilate(hole, w, h, if sat0 > 60 { 3 } else { 2 });
     // 先收集残留点,再扩散重涂(邻域非残留像素调和填充+平面混合),
-    // 平面直涂会在渐变/眩光背景上成色块(车牌融合差根因之一)
+    // 平面直涂会在渐变/眩光背景上成色块(蓝底白字牌面融合差根因之一)
     let mut residue = vec![false; w * h];
     for y in 0..h { for x in 0..w {
         if !near[y*w+x] { continue; }
@@ -1076,7 +1083,7 @@ pub fn erase_dilate(img: &mut Img, b: BBox, fg_mask: &[bool], dil_r: i32, line: 
     // 造成色块),纹理背景以 Coons/扩散为主续纹理
     {
         let (est, _) = analyze_with(img, b, line);
-        // 背景恢复v2(办公吊牌Noah判定一看擦过): 发光暗底扩散会把
+        // 背景恢复v2(发光吊牌样本人工判定一看擦过): 发光暗底扩散会把
         // 辉光亮边缘抹进洞成平滑亮斑,平面光照须占绝对主导;
         // 下包络平面+相关亮度噪声+洞外羽化才看不出补丁。
         let glow_dark = lum(est.fg) > 200.0 && lum(est.bg) < 120.0;
@@ -1556,7 +1563,7 @@ pub fn replace_core(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
         } else { (st.softness * st.ink.h as f32 * 0.028).clamp(0.15, 0.65) };
         // 小字辉光/模糊招牌: 新字重算法边缘更实,模糊下限抬高匹配邻字光晕
         if fit.is_some() && fit.unwrap().1 < 34.0 && lum(st.fg)>200.0 && lum(st.bg)<120.0 {
-            base.max(0.60) // 发光小字PSF(1.05会把出字糊大一圈,Noah验收): 邻字过曝连片,锐字一眼假(办公出口)
+            base.max(0.60) // 发光小字PSF(1.05会把出字糊大一圈,人工验收): 邻字过曝连片,锐字一眼假(替换小字样本)
         } else if fit.is_some() && fit.unwrap().1 < 30.0 { base.max(0.30) } else { base }
     }) * vscale.clamp(0.45, 1.15);
     let glow_amt = p.glow.unwrap_or_else(|| {
@@ -1780,7 +1787,7 @@ pub fn glyph_copy_at(orig_img: &Img, img: &mut Img, src: BBox, dst: BBox,
     // 用背景色+局部纹理颗粒覆盖(只动目标格,不碰邻字)
     {
         let mut seed = 246813579u32;
-        // 只清目标格内: 扩到格外会擦伤下一行/邻字(年年大健康体字被擦
+        // 只清目标格内: 扩到格外会擦伤下一行/邻字(健康招牌样本体字被擦
         // 就是这处+4扩散)。残点靠格内清理+擦除膨胀解决,不越界。
         for dy in 0..dst.h { for dx in 0..dst.w {
             let (ix, iy) = (dst.x + dx, dst.y + dy);
@@ -2112,7 +2119,7 @@ pub fn calibrate_line(img: &Img, cells: &[(BBox, char)], median_h: f32, allowed:
                 if l > 0.0 { 2.2 * l * l } else { 1.1 * l * l }
             };
             // 光晕超标重罚: blur 选满时像素 MSE 反而更低,但字边多一圈
-            // 灰色阴影(哨兵模式实测光晕比 0.42-0.56 vs 邻字 0.24)
+            // 灰色阴影(状态小字样本实测光晕比 0.42-0.56 vs 邻字 0.24)
             let halo_ratio = (rhalo * scale_a / thalo.max(1.0)).max(0.05);
             let halo_pen = 0.80 * (halo_ratio - 1.05).max(0.0).powi(2)
                 + 4.0 * (re - te).max(0.0).powi(2);
@@ -2320,9 +2327,10 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
     // 识别不对后续样式校准全错位,所以低置信只提示不硬改(界面已确认)。
     let p_owned;
     let p = if p.orig_text.is_empty() {
-        match ocr::ocr_line(img, b, &p.accel) {
-            Ok(r) if !r.text.is_empty() => {
-                eprintln!("[scantext] 自动识别原文字「{}」置信{:.2} backend={} {}",
+        match ocr::ocr_line_fast(img, b, &p.accel) {
+            Ok(mut r) if !r.text.is_empty() => {
+                ocr::correct_sign_phrase(&mut r);
+                eprintln!("[motype] 自动识别原文字「{}」置信{:.2} backend={} {}",
                     r.text, r.conf, r.backend, r.note);
                 let mut q = p.clone(); q.orig_text = r.text; p_owned = q; &p_owned
             }
@@ -2429,7 +2437,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 if i == n { return st.ink.x + st.ink.w; }
                 let expect = st.ink.x as f32 + cell_w * i as f32;
                 // 列投影谷底吸附: 窗口/惩罚经三图实测,收窄会让拼字源格
-                // 切窄变形(年年大健康),保持 0.32 窗口+距离惩罚
+                // 切窄变形(健康招牌样本),保持 0.32 窗口+距离惩罚
                 let lo = (expect - cell_w * 0.32) as i32;
                 let hi = (expect + cell_w * 0.32) as i32;
                 let mut best = expect as i32;
@@ -2464,7 +2472,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 }
             }
             // 图标/logo混入墨迹框: cell_w与吸附字宽远超字高时,墨迹框含
-            // 图标致pitch虚大、改动字错位压邻字且原字没擦净(办公入口:
+            // 图标致pitch虚大、改动字错位压邻字且原字没擦净(发光小字样本:
             // pitch13.9/字宽17/字高12,真pitch约12)。按吸附字高重切格,
             // 左锚墨迹起点,图标落到末字格外。
             let (mut cells, mut snapped) = (cells, snapped);
@@ -2519,7 +2527,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                         // 与字格宽先验混合: 辉光连片时墨迹中心回归偏小,
                         // 单用回归 pitch 会让改动字偏位挤邻字
                         // 高字形(数字/字母高≈1.6*pitch)墨心回归易被
-                        // 边框/辉光压缩(车牌pitch22.9真25),更信字格宽先验
+                        // 边框/辉光压缩(蓝底白字牌面字格间距实测),更信字格宽先验
                         let tall = median_h > cell_w * 1.35;
                         pitch = if tall {
                             (slope as f32 * 0.25 + cell_w * 0.75)
@@ -2559,7 +2567,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
             } else { None };
             // 校准误差过大(发光小字掩膜连片)参数不可信,弃用走邻字统计
             let calib = calib.filter(|c| c.err < 0.45);
-            // 字心回归防漂移: 吸附格混入下行时回归字心会跑出框选(车牌)
+            // 字心回归防漂移: 吸附格混入下行时回归字心会跑出框选(蓝底白字牌面)
             base_cx = base_cx.clamp(st.ink.x as f32, (st.ink.x + st.ink.w) as f32);
             base_cy = base_cy.clamp(b.y as f32 + b.h as f32 / 2.0 - median_h * 0.35,
                 b.y as f32 + b.h as f32 / 2.0 + median_h * 0.35);
@@ -2608,7 +2616,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 // 字高硬顶 pitch*1.08: 手写本格线/图标把 median_h 撑到
                 // 134(pitch102),新字大一号盖邻行;汉字近方形,高不超 pitch
                 // 字高硬顶按字形: 汉字方字 pitch*1.08;数字/字母高
-                // ≈1.6*pitch(车牌9被压到24px真高约40),放宽到2.1
+                // ≈1.6*pitch(蓝底白字样本被压到24px真高约40),放宽到2.1
                 let h_cap = if orig[i].is_ascii_alphanumeric() { pitch * 1.65 }
                     else { pitch * 1.08 };
                 let fit_h = (median_h * calib.as_ref().map_or(1.0, |c| c.size_f))
@@ -2621,7 +2629,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                 sp.fit_stroke = Some(median_stroke.min(median_h*0.24).max(1.0));
                 // 裁剪硬边界: 横向出字格1px,纵向只在吸附主行带内,
                 // 辉光再大不许盖图标/小字/邻行
-                // clip 与用户框选求交: 字格定位漂移时新字不许画到框外(车牌9画到框外)
+                // clip 与用户框选求交: 字格定位漂移时新字不许画到框外(蓝底白字样本画到框外)
                 let cx0 = (sub.x - 1).max(b.x - 2); let cy0 = (sub.y - 4).max(b.y - 6);
                 let cx1 = (sub.x + sub.w + 1).min(b.x + b.w + 2);
                 let cy1 = (sub.y + sub.h).min(b.y + b.h + 2);
@@ -2719,7 +2727,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                         if l > 0.14 { 1.6 * (l - 0.14) }
                         else if l < -0.60 { 0.8 * (-0.60 - l) } else { 0.0 }
                     };
-                    // 构建21位置惩罚: 新字中心偏离pitch/基线回归(车牌9偏低)
+                    // 构建21位置惩罚: 新字中心偏离pitch/基线回归(蓝底白字样本偏低)
                     ((mcx - (base_cx + pitch * i as f32)).abs()
                         + (mcy - (base_cy + cy_slope * i as f32)).abs()) / pitch.max(1.0) * 0.5
                     + (mw - target_w).abs() / target_w.max(1.0)
@@ -2790,7 +2798,7 @@ pub fn replace_text(img: &mut Img, b: BBox, text: &str, p: &Params, custom_font:
                         sp2.alpha_gamma = Some((cur_sp.alpha_gamma.unwrap_or(1.08) + 0.04).min(1.30));
                     }
                     // 量测中心混入残留旧字/邻行时偏差可达十余px,照单
-                    // 修正会把新字推离字格(车牌9下漂);单轮修正钳制
+                    // 修正会把新字推离字格(蓝底白字样本下漂);单轮修正钳制
                     sp2.dx += ((base_cx + pitch * i as f32) - mcx).clamp(-1.5, 1.5);
                     sp2.dy += ((base_cy + cy_slope * i as f32) - mcy).clamp(-1.5, 1.5);
                     report = replace_core(img, sub, &new[i].to_string(), &sp2, custom_font)?;
@@ -2858,21 +2866,65 @@ pub fn pdf_signed(data: &[u8]) -> bool {
     has(b"/ByteRange") || has(b"/Sig") || has(b"/AcroForm")
 }
 pub fn pdf_pages(data: &[u8]) -> Result<usize, String> {
-    let pdf = hayro::Pdf::new(Arc::new(data.to_vec()))
+    let pdf = hayro::hayro_syntax::Pdf::new(data.to_vec())
         .map_err(|e| format!("PDF 打开失败: {e:?}"))?;
     Ok(pdf.pages().len())
 }
+/// 未嵌入字体回退(构建31修PDF文字丢失): 国产PDF常用STSong/SimSun等
+/// 未嵌入CID字体,旧hayro直接丢字。升级hayro0.10(embed-cmaps)+
+/// 回退到系统中文宋体/黑体/雅黑渲染,文字完整出现。
+fn pdf_settings() -> hayro::hayro_interpret::InterpreterSettings {
+    use hayro::hayro_interpret::font::FontQuery;
+    use std::sync::OnceLock;
+    // 系统字体只读一次缓存(宋体/黑体各一份),避免每页重读几十MB
+    static SERIF: OnceLock<Option<(hayro::hayro_interpret::font::FontData, u32)>> = OnceLock::new();
+    static SANS: OnceLock<Option<(hayro::hayro_interpret::font::FontData, u32)>> = OnceLock::new();
+    fn load(paths: &[&str]) -> Option<(hayro::hayro_interpret::font::FontData, u32)> {
+        for p in paths {
+            if let Ok(d) = std::fs::read(p) {
+                let idx = if p.contains("NotoSerifCJK") || p.contains("NotoSansCJK") { 2 } else { 0 };
+                return Some((Arc::new(d) as hayro::hayro_interpret::font::FontData, idx));
+            }
+        }
+        None
+    }
+    hayro::hayro_interpret::InterpreterSettings {
+        font_resolver: Arc::new(|q| match q {
+            FontQuery::Standard(s) => Some(s.get_font_data()),
+            FontQuery::Fallback(f) => {
+                let cached = if f.is_serif {
+                    SERIF.get_or_init(|| load(&[
+                        "C:\\Windows\\Fonts\\simsun.ttc",
+                        "/usr/share/fonts/opentype/noto/NotoSerifCJK-Regular.ttc",
+                        "C:\\Windows\\Fonts\\simhei.ttf"]))
+                } else {
+                    SANS.get_or_init(|| load(&[
+                        "C:\\Windows\\Fonts\\msyh.ttc",
+                        "C:\\Windows\\Fonts\\simhei.ttf",
+                        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+                        "C:\\Windows\\Fonts\\simsun.ttc"]))
+                };
+                cached.clone().or_else(|| Some(f.pick_standard_font().get_font_data()))
+            }
+        }),
+        ..Default::default()
+    }
+}
 pub fn pdf_render_page(data: &[u8], page: usize, dpi: f32) -> Result<Img, String> {
-    let pdf = hayro::Pdf::new(Arc::new(data.to_vec()))
+    let pdf = hayro::hayro_syntax::Pdf::new(data.to_vec())
         .map_err(|e| format!("PDF 打开失败: {e:?}"))?;
     let pages = pdf.pages();
     let pg = pages.get(page).ok_or_else(|| format!("页码超出范围,共 {} 页", pages.len()))?;
     let scale = (dpi / 72.0).clamp(0.5, 6.0);
-    let pixmap = hayro::render(pg, &hayro::InterpreterSettings::default(),
-        &hayro::RenderSettings { x_scale: scale, y_scale: scale, width: None, height: None });
-    let png = pixmap.take_png();
-    image::load_from_memory(&png).map(|i| i.to_rgba8())
-        .map_err(|e| format!("PDF 渲染解码失败: {e}"))
+    let cache = hayro::RenderCache::new();
+    let pixmap = hayro::render(pg, &cache, &pdf_settings(),
+        &hayro::RenderSettings::default(),
+        &hayro::PixmapSettings { x_scale: scale, y_scale: scale,
+            bg_color: hayro::vello_cpu::color::palette::css::WHITE });
+    let (w, h) = (pixmap.width() as u32, pixmap.height() as u32);
+    // 预乘RGBA白底合成后即普通RGBA
+    ImageBuffer::from_raw(w, h, pixmap.data_as_u8_slice().to_vec())
+        .ok_or_else(|| "PDF 渲染解码失败".to_string())
 }
 /// 多页图片 -> PDF(每页 JPEG 嵌入,页尺寸按 200dpi 换算)
 pub fn images_to_pdf(pages: &[Img], dpi: f32) -> Result<Vec<u8>, String> {
@@ -3101,6 +3153,72 @@ pub fn err_json(e: &str) -> (String, String) {
 
 pub const UI: &str = include_str!("ui.html");
 
+/// 手写样本来源: 图片或 PDF(多页逐页渲染合并学习),构建32
+pub fn sample_from_body(body: &str) -> Option<hand::HandSample> {
+    // 令牌复用: 学过一次后书写只传令牌,不重传大图、不重跑 OCR
+    if let Ok(tok) = json_str(body, "sample_token").parse::<u64>() {
+        if tok > 0 {
+            if let Some(s) = hand::sample_by_token(tok) { return Some(s); }
+        }
+    }
+    let known = json_str(body, "sample_text");
+    let tier = json_str(body, "sample_tier");
+    let pdf_b64 = json_str(body, "sample_pdf");
+    if !pdf_b64.is_empty() {
+        let data = b64_decode(&pdf_b64);
+        let pages = pdf_pages(&data).unwrap_or(0).min(4);
+        let mut list = Vec::new();
+        for i in 0..pages {
+            if let Ok(img) = pdf_render_page(&data, i, 150.0) {
+                list.push(hand::analyze_sample_tier(&img,
+                    if pages == 1 { &known } else { "" }, &tier));
+            }
+        }
+        return hand::merge_samples(list);
+    }
+    let b64 = json_str(body, "sample");
+    let b64 = if b64.is_empty() { json_str(body, "image") } else { b64 };
+    if b64.is_empty() { return None; }
+    image::load_from_memory(&b64_decode(&b64)).ok().map(|i| {
+        let img = i.to_rgba8();
+        // 构建32样本确认: 只学用户框选确认是自己写的那块
+        let (cx, cy, cw, ch) = (json_num(body, "crop_x").unwrap_or(0.0) as i32,
+            json_num(body, "crop_y").unwrap_or(0.0) as i32,
+            json_num(body, "crop_w").unwrap_or(0.0) as i32,
+            json_num(body, "crop_h").unwrap_or(0.0) as i32);
+        if cw > 20 && ch > 20 {
+            let x0 = cx.clamp(0, img.width() as i32 - 1) as u32;
+            let y0 = cy.clamp(0, img.height() as i32 - 1) as u32;
+            let w = (cw as u32).min(img.width() - x0);
+            let h = (ch as u32).min(img.height() - y0);
+            let crop = image::imageops::crop_imm(&img, x0, y0, w, h).to_image();
+            // 学到的字高/行距换算回原图坐标,续写同图才对得上大小
+            let ds = downscale_for_sample(&crop);
+            let k = crop.width() as f32 / ds.width().max(1) as f32;
+            let mut sm = hand::analyze_sample_tier(&ds, &known, &tier);
+            sm.char_h_px *= k; sm.line_pitch_px *= k; sm.other_h_px *= k; sm.src_w = img.width() as f32;
+            sm
+        } else {
+            let ds = downscale_for_sample(&img);
+            let k = img.width() as f32 / ds.width().max(1) as f32;
+            let mut sm = hand::analyze_sample_tier(&ds, &known, &tier);
+            sm.char_h_px *= k; sm.line_pitch_px *= k; sm.other_h_px *= k; sm.src_w = img.width() as f32;
+            sm
+        }
+    })
+}
+
+/// 样本分析限幅: 长边压到 1800,照片/PDF 整页不再拖慢学习;
+/// 字形写入时本就按目标字号缩放,精度损失可忽略。
+fn downscale_for_sample(img: &Img) -> Img {
+    let (w, h) = (img.width(), img.height());
+    let m = w.max(h);
+    if m <= 1800 { return img.clone(); }
+    let s = 1800.0 / m as f32;
+    image::imageops::resize(img, (w as f32 * s) as u32, (h as f32 * s) as u32,
+        image::imageops::FilterType::Triangle)
+}
+
 pub fn handle(req: &str, body: &str) -> (String, String) {
     if req.starts_with("GET / ") || req.starts_with("GET /index") {
         return ("text/html; charset=utf-8".into(), UI.into());
@@ -3145,6 +3263,88 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
         return match images_to_pdf_q(&pages, dpi, qp.parallel) {
             Ok(pdf) => ("application/json".into(),
                 format!("{{\"pdf\":\"{}\"}}", b64_encode(&pdf))),
+            Err(e) => err_json(&e),
+        };
+    }
+
+    if req.starts_with("POST /api/paper") {
+        let kind = json_str(body, "kind");
+        let img = hand::paper_template(&kind, 1240, 1754);
+        return ("application/json".into(), format!(
+            "{{\"image\":\"{}\",\"width\":{},\"height\":{}}}",
+            png_b64(&img), img.width(), img.height()));
+    }
+    if req.starts_with("POST /api/hand-sample") {
+        // 学习存入用户选的配置文件
+        let save_to = json_str(body, "save_profile");
+        if !save_to.is_empty() { hand::glyph_profile_set_active(&save_to); }
+        let Some(s) = sample_from_body(body) else {
+            return err_json("样本解码失败,换图片或 PDF 再试");
+        };
+        return ("application/json".into(), format!(
+            "{{\"ink\":\"#{:02X}{:02X}{:02X}\",\"stroke_ratio\":{:.3},\"slant\":{:.1},\"size_cv\":{:.2},\"spacing\":{:.2},\"aspect\":{:.2},\"wobble\":{:.2},\"glyphs\":{},\"style\":\"{}\",\"token\":\"{}\",\"elapsed_ms\":{},\"bands\":{},\"ocr_bands\":{},\"char_h\":{:.0},\"line_pitch\":{:.0},\"pitch_ratio\":{:.2},\"est_chars\":{},\"body_lines\":{},\"other_h\":{:.0},\"other_lines\":{},\"deskew\":{:.0},\"lib_count\":{},\"recognized\":\"{}\"}}",
+            s.ink[0], s.ink[1], s.ink[2], s.stroke_ratio, s.slant_deg,
+            s.size_cv, s.spacing, s.aspect, s.wobble,
+            s.glyphs.len(), s.style, s.token, s.elapsed_ms, s.bands,
+            s.ocr_bands, s.char_h_px, s.line_pitch_px, s.line_pitch_ratio,
+            s.est_chars, s.body_lines, s.other_h_px, s.other_lines,
+            s.deskew_deg, hand::glyph_lib_count(), json_escape(&s.recognized)));
+    }
+    if req.starts_with("POST /api/glyph-lib") {
+        // 个人字形库多配置文件: 本地存储不外发
+        let action = json_str(body, "action");
+        let profile = json_str(body, "profile");
+        let mut extra = String::new();
+        match action.as_str() {
+            "clear" => hand::glyph_lib_clear(),
+            "create" | "switch" => { hand::glyph_profile_set_active(&profile); }
+            "delete" => hand::glyph_profile_delete(&profile),
+            "rename" => { hand::glyph_profile_rename(&profile,
+                              &json_str(body, "new_name")); }
+            "export" => extra = format!(",\"data\":\"{}\"",
+                hand::glyph_profile_export(&profile)),
+            "import" => { hand::glyph_profile_import(&profile,
+                              &json_str(body, "data")); }
+            _ => {}
+        }
+        let list: Vec<String> = hand::glyph_profiles_list().iter()
+            .map(|(n, c)| format!("{{\"name\":\"{}\",\"count\":{}}}",
+                                  json_escape(n), c)).collect();
+        return ("application/json".into(), format!(
+            "{{\"count\":{},\"active\":\"{}\",\"profiles\":[{}]{}}}",
+            hand::glyph_lib_count(),
+            json_escape(&hand::glyph_profile_active()),
+            list.join(","), extra));
+    }
+    if req.starts_with("POST /api/handwrite") {
+        let data = b64_decode(&json_str(body, "image"));
+        let Ok(dyn_img) = image::load_from_memory(&data) else {
+            return err_json("图片解码失败");
+        };
+        let mut img = dyn_img.to_rgba8();
+        let b = BBox { x: json_num(body, "x").unwrap_or(0.0) as i32,
+            y: json_num(body, "y").unwrap_or(0.0) as i32,
+            w: json_num(body, "w").unwrap_or(0.0) as i32,
+            h: json_num(body, "h").unwrap_or(0.0) as i32 };
+        // 没学样本时用个人字形库拼字(越喂越像),库空则纯字体
+        let use_p = json_str(body, "use_profile");
+        let sample = sample_from_body(body).or_else(|| {
+            if use_p.is_empty() { hand::glyph_lib_sample() }
+            else { hand::glyph_lib_sample_profile(&use_p) }
+        });
+        let text = json_str(body, "text");
+        let style = json_str(body, "style");
+        // 基线漂移默认 0(不传/传 0 都零漂移),只有高级设置手动开才传正数
+        let drift = json_num(body, "drift").unwrap_or(0.0) as f32;
+        let ink_hex = json_str(body, "ink_color");
+        let ink_override = if ink_hex.len() == 7 && ink_hex.starts_with('#') {
+            let v = u32::from_str_radix(&ink_hex[1..], 16).unwrap_or(0);
+            Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+        } else { None };
+        return match hand::write_handwriting(&mut img, b, &text, &style, sample.as_ref(), &json_str(body, "pen"), drift, ink_override, json_num(body, "snap").map_or(true, |v| v > 0.5)) {
+            Ok((reused, total, size, pitch)) => ("application/json".into(), format!(
+                "{{\"image\":\"{}\",\"reused\":{},\"total\":{},\"size_px\":{:.0},\"pitch_px\":{:.0}}}",
+                png_b64(&img), reused, total, size, pitch)),
             Err(e) => err_json(&e),
         };
     }
@@ -3218,6 +3418,84 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
             Err(e) => err_json(&e),
         };
     }
+    // PDF多页扫描查验:逐页分行OCR,逐字置信度,
+    // 把握不准(conf<阈值)前端标红,点击定位原图高亮修正回填
+    if req.starts_with("POST /api/pdf-scan") {
+        let pdf = b64_decode(&json_str(body, "pdf"));
+        let find = json_str(body, "find");
+        let pages = match pdf_pages(&pdf) { Ok(n) => n, Err(e) => return err_json(&e) };
+        let mut out_pages = Vec::new();
+        let mut total_match = 0usize;
+        for pi in 0..pages {
+            let img = match pdf_render_page(&pdf, pi, 200.0) {
+                Ok(i) => i, Err(e) => return err_json(&e) };
+            let lines = scan_page_lines(&img);
+            let mut lj = Vec::new();
+            for (lb, r) in &lines {
+                let misalign = r.chars.len() != r.text.chars().count();
+                let chars: Vec<String> = r.chars.iter().map(|c| format!(
+                    "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\",\"conf\":{:.3}}}",
+                    c.cell.x, c.cell.y, c.cell.w, c.cell.h,
+                    json_escape(&c.text),
+                    if misalign { c.conf.min(0.5) } else { c.conf })).collect();
+                let matches = if find.is_empty() { 0 }
+                    else { r.text.matches(&find).count() };
+                total_match += matches;
+                lj.push(format!(
+                    "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\",\"conf\":{:.3},\"matches\":{},\"chars\":[{}]}}",
+                    lb.x, lb.y, lb.w, lb.h, json_escape(&r.text), r.conf,
+                    matches, chars.join(",")));
+            }
+            out_pages.push(format!("{{\"page\":{},\"w\":{},\"h\":{},\"lines\":[{}]}}",
+                pi, img.width(), img.height(), lj.join(",")));
+        }
+        return ("application/json".into(), format!(
+            "{{\"pages\":[{}],\"total_matches\":{}}}", out_pages.join(","), total_match));
+    }
+    // PDF多页全局查找替换:逐页扫描定位,命中处融合替换,其余像素不动
+    if req.starts_with("POST /api/pdf-replace-all") {
+        let pdf = b64_decode(&json_str(body, "pdf"));
+        let find = json_str(body, "find");
+        let repl = json_str(body, "replace");
+        if find.is_empty() { return err_json("先填要查找的文字"); }
+        let pages = match pdf_pages(&pdf) { Ok(n) => n, Err(e) => return err_json(&e) };
+        let mut out_pages = Vec::new();
+        let mut total = 0usize;
+        for pi in 0..pages {
+            let mut img = match pdf_render_page(&pdf, pi, 200.0) {
+                Ok(i) => i, Err(e) => return err_json(&e) };
+            let lines = scan_page_lines(&img);
+            let mut hits = 0usize;
+            for (lb, r) in &lines {
+                // 在行内找命中子串,按逐字格定位替换框
+                let chars: Vec<char> = r.text.chars().collect();
+                let fchars: Vec<char> = find.chars().collect();
+                if fchars.is_empty() || chars.len() < fchars.len() { continue; }
+                for s in 0..=chars.len() - fchars.len() {
+                    if chars[s..s + fchars.len()] != fchars[..] { continue; }
+                    let (bx, bw) = if r.chars.len() == chars.len() {
+                        let c0 = &r.chars[s].cell;
+                        let c1 = &r.chars[s + fchars.len() - 1].cell;
+                        (c0.x, c1.x + c1.w - c0.x)
+                    } else {
+                        (lb.x + lb.w * s as i32 / chars.len() as i32,
+                         lb.w * fchars.len() as i32 / chars.len() as i32)
+                    };
+                    let b = BBox { x: bx, y: lb.y, w: bw, h: lb.h };
+                    let mut p = Params::default();
+                    p.orig_text = find.clone();
+                    if replace_text(&mut img, b, &repl, &p, None).is_ok() {
+                        hits += 1;
+                    }
+                }
+            }
+            total += hits;
+            out_pages.push(format!("{{\"page\":{},\"hits\":{},\"image\":\"{}\"}}",
+                pi, hits, png_b64(&img)));
+        }
+        return ("application/json".into(), format!(
+            "{{\"pages\":[{}],\"total_hits\":{}}}", out_pages.join(","), total));
+    }
     if req.starts_with("POST /api/ocr") {
         let data = b64_decode(&json_str(body, "image"));
         let Ok(dyn_img) = image::load_from_memory(&data) else {
@@ -3236,9 +3514,54 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
     ("text/plain".into(), "404".into())
 }
 
+/// 整页分行扫描:墨迹行投影切行带,逐行OCR(神经引擎多变体投票),
+/// 返回行框+逐字置信度,供标红查验与查找替换定位。
+pub fn scan_page_lines(img: &Img) -> Vec<(BBox, ocr::OcrLine)> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let mut row_ink = vec![0usize; h];
+    for y in 0..h { for x in 0..w {
+        let p = img.get_pixel(x as u32, y as u32);
+        if (p[0] as u32 + p[1] as u32 + p[2] as u32) < 420 { row_ink[y] += 1; }
+    }}
+    let mut bands: Vec<(usize, usize)> = Vec::new();
+    let mut y = 0;
+    while y < h {
+        if row_ink[y] > 2 {
+            let y0 = y;
+            let mut gap = 0;
+            while y < h && gap <= 6 {
+                if row_ink[y] > 2 { gap = 0; } else { gap += 1; }
+                y += 1;
+            }
+            let y1 = y - gap;
+            if y1 > y0 + 8 { bands.push((y0, y1)); }
+        } else { y += 1; }
+    }
+    let mut out = Vec::new();
+    for (y0, y1) in bands {
+        // 行带横向墨迹范围
+        let (mut x0, mut x1) = (w, 0usize);
+        for yy in y0..y1 { for x in 0..w {
+            let p = img.get_pixel(x as u32, yy as u32);
+            if (p[0] as u32 + p[1] as u32 + p[2] as u32) < 420 {
+                x0 = x0.min(x); x1 = x1.max(x);
+            }
+        }}
+        if x1 <= x0 { continue; }
+        let pad = 6usize;
+        let b = BBox { x: x0.saturating_sub(pad) as i32,
+            y: y0.saturating_sub(pad) as i32,
+            w: (x1 - x0 + pad * 2) as i32, h: (y1 - y0 + pad * 2) as i32 };
+        if let Ok(r) = ocr::ocr_line(img, b, "auto") {
+            if !r.text.trim().is_empty() { out.push((b, r)); }
+        }
+    }
+    out
+}
+
 pub fn serve(port: u16) {
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("端口绑定失败");
-    println!("ScanText PS 已启动: http://127.0.0.1:{port}  (浏览器打开,Ctrl+C 退出)");
+    println!("摹字 MoType 已启动: http://127.0.0.1:{port}  (浏览器打开,Ctrl+C 退出)");
     for stream in listener.incoming() {
         let Ok(mut s) = stream else { continue };
         std::thread::spawn(move || {

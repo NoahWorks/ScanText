@@ -1,14 +1,14 @@
 <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>ScanText V2.1</title>
+<title>摹字 MoType V2.1</title>
 <style>
 /* 设计北极星：安静精准的改字工具，首屏即工作区，动效只服务反馈。
    oil-ui: CSS-first 定制缓动 cubic-bezier(0.16,1,0.3,1)，退场更短；
    ux-ui: token 按意图命名，控件八态；desktop-simplification: 次要折叠、文案审计。 */
 :root{
-  --surface:#fff;--surface-muted:#fafafa;--stage:#ececee;--text:#18181b;--muted:#71717a;
-  --border:#e4e4e7;--border-strong:#d4d4d8;--accent:#18181b;--on-accent:#fff;
-  --sel:#2563eb;--warn-bg:#fffbeb;--warn-border:#fde68a;--warn-text:#92400e;
+  --surface:#fffdfa;--surface-muted:#f7f4ef;--stage:#e9e5de;--text:#211d19;--muted:#756d63;
+  --border:#e3ddd3;--border-strong:#cfc6b8;--accent:#211d19;--on-accent:#fffdfa;
+  --sel:#c2410c;--warn-bg:#fffbeb;--warn-border:#fde68a;--warn-text:#92400e;
   --ok:#15803d;--danger:#b91c1c;
   --ease:cubic-bezier(.16,1,.3,1);--ease-out:cubic-bezier(.4,0,1,1);
   --t-fast:120ms;--t:200ms;--t-slow:300ms;
@@ -18,10 +18,10 @@
   --r-sm:6px;--r-md:8px;--r-lg:12px;--r-pill:99px;
   --fs-xs:11px;--fs-sm:12px;--fs-md:13px;--fs-lg:14px;--fs-xl:17px;--fs-title:28px;
   --ctl-h:32px;--panel-w:292px;--side-w:208px;--header-h:44px;--footer-h:26px;
-  --font:system-ui,"Microsoft YaHei","PingFang SC",sans-serif;
+  --font:system-ui,"Microsoft YaHei","PingFang SC","Noto Sans CJK SC","LXGW WenKai Lite",sans-serif;
 }
 *{box-sizing:border-box}html,body{height:100%}
-body{margin:0;overflow:hidden;font-family:var(--font);font-size:var(--fs-md);background:#f4f4f5;color:var(--text);display:flex;flex-direction:column}
+body{margin:0;overflow:hidden;font-family:var(--font);font-size:var(--fs-md);background:#f7f5f0;color:var(--text);display:flex;flex-direction:column}
 button{font:inherit;font-size:var(--fs-md);min-height:var(--ctl-h);padding:6px var(--sp-3);border:1px solid var(--border-strong);border-radius:var(--r-md);white-space:nowrap;background:var(--surface);color:var(--text);cursor:pointer;
   transition:background var(--t-fast) var(--ease),border-color var(--t-fast) var(--ease),transform var(--t-fast) var(--ease),opacity var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
 button:hover{background:#f4f4f5;border-color:#a1a1aa}
@@ -36,11 +36,12 @@ button.loading::after{content:"";display:inline-block;width:11px;height:11px;mar
 kbd{font:11px ui-monospace,monospace;background:#f4f4f5;border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;color:var(--muted)}
 /* 顶栏 */
 header{height:var(--header-h);flex:none;display:flex;align-items:center;gap:10px;padding:0 14px;background:var(--surface);border-bottom:1px solid var(--border);position:relative;z-index:5}
-header .logo{width:24px;height:24px;border-radius:var(--r-sm);background:var(--accent);color:#fff;display:grid;place-items:center;font-weight:700;font-size:13px}
+header .logo{width:26px;height:26px;border-radius:7px;background:#f7f0e6;color:var(--sel);display:grid;place-items:center;font-weight:700;font-size:15px;font-family:"Noto Serif CJK SC","Songti SC",serif;position:relative;border:1px solid var(--border)}
+header .logo::after{content:"";position:absolute;top:2px;right:2px;width:5px;height:5px;border-radius:99px;background:#ed892a}
 header b{font-size:var(--fs-lg)}header .ver{font-size:var(--fs-xs);color:var(--muted);border:1px solid var(--border);border-radius:99px;padding:1px 7px}
 header .sp{flex:1}
 #tabs{display:flex;gap:4px;background:#f4f4f5;border-radius:8px;padding:3px}
-#tabs button{border:0;background:transparent;color:#52525b;padding:4px 12px;border-radius:6px}
+#tabs button{border:0;background:transparent;color:#52525b;padding:4px 12px;border-radius:6px;transition:background var(--t) var(--ease),color var(--t) var(--ease),box-shadow var(--t) var(--ease)}
 #tabs button:hover{background:#e9e9ec}
 #tabs button.on{background:var(--surface);color:var(--text);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
 #busy{position:absolute;left:0;bottom:-1px;height:2px;width:0;background:var(--sel);opacity:0;transition:width 900ms linear,opacity var(--t) var(--ease)}
@@ -69,8 +70,8 @@ section.on{display:flex;animation:pageIn var(--t-slow) var(--ease)}
 .card{white-space:normal;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:var(--sp-4);cursor:pointer;text-align:left;width:100%;
   transition:border-color var(--t) var(--ease),transform var(--t) var(--ease),box-shadow var(--t) var(--ease);animation:pageIn var(--t-slow) var(--ease) both}
 .card:nth-child(2){animation-delay:50ms}.card:nth-child(3){animation-delay:100ms}
-.card:hover{border-color:#a1a1aa;transform:translateY(-2px);box-shadow:var(--shadow)}
-.card:active{transform:translateY(0) scale(.99)}
+.card:hover{border-color:#1a1918}
+.card:active{transform:scale(.995)}
 .card b{display:block;font-size:14px;margin-bottom:6px}
 .card span{font-size:12px;color:var(--muted);line-height:1.7}
 .steps{max-width:920px;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:var(--sp-4) var(--sp-5);font-size:var(--fs-md);line-height:2;color:#3f3f46}
@@ -79,36 +80,41 @@ section.on{display:flex;animation:pageIn var(--t-slow) var(--ease)}
 #sel.done{border-color:var(--ok);background:rgba(21,128,61,.14);animation:selDone 520ms var(--ease)}
 @keyframes selDone{0%{box-shadow:0 0 0 0 rgba(21,128,61,.5)}100%{box-shadow:0 0 0 14px rgba(21,128,61,0)}}
 button.on,button[aria-pressed="true"]{background:var(--accent);color:var(--on-accent);border-color:var(--accent)}
-button:not(:disabled):hover{box-shadow:0 1px 4px rgba(0,0,0,.08)}
-canvas{transition:width 150ms var(--ease);transform-origin:0 0}
+canvas{transform-origin:0 0}/*构建32:去掉width过渡,滚轮缩放才丝滑不拖影*/
 #exportBox{display:grid;grid-template-rows:1fr;transition:grid-template-rows var(--t) var(--ease)}
 #exportBox>.inner{overflow:hidden;min-height:0}
 #exportBox.closed{grid-template-rows:0fr}
 input[type=checkbox],input[type=radio]{transition:transform var(--t-fast) var(--ease)}
 input[type=checkbox]:active,input[type=radio]:active{transform:scale(.9)}
 /* 编辑页 */
-#editor{flex-direction:row}
-#stage{flex:1;overflow:auto;display:flex;align-items:flex-start;justify-content:center;padding:var(--sp-5);background:var(--stage);min-width:0;min-height:0}
-#wrap{position:relative;max-width:100%;line-height:0;background:#fff;box-shadow:0 2px 18px rgba(0,0,0,.12);animation:pageIn var(--t) var(--ease)}
+#editor,#hand{flex-direction:row}
+#stage,#hStage{flex:1;overflow:auto;overscroll-behavior:contain;display:flex;padding:var(--sp-5);background:var(--stage);min-width:0;min-height:0}
+#wrap,#hWrap{position:relative;margin:auto;max-width:100%;line-height:0;background:#fff;box-shadow:0 2px 18px rgba(0,0,0,.12);animation:pageIn var(--t) var(--ease)}
 canvas{max-width:100%;cursor:crosshair;display:block}
+#stage.panning,#stage.panning canvas,#hStage.panning,#hStage.panning canvas{cursor:grabbing!important}
+#stage.spacepan,#stage.spacepan canvas,#hStage.spacepan,#hStage.spacepan canvas{cursor:grab!important}
 canvas.pix{image-rendering:pixelated;image-rendering:crisp-edges;max-width:none}
 #grid{position:absolute;inset:0;pointer-events:none;display:none}
-#pixInfo{font-size:12px;color:#3f3f46;background:var(--surface-muted);border:1px solid var(--border);border-radius:8px;padding:8px 10px;line-height:1.8;font-variant-numeric:tabular-nums}
-#mag{width:120px;height:120px;image-rendering:pixelated;border:1px solid var(--border-strong);border-radius:8px;background:#fff}
 .zoomrow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;align-items:center}.zoomrow button{padding:4px 6px;min-width:0}.zoomrow label{white-space:nowrap}
 #zoomPct{min-width:0;text-align:center;font-size:var(--fs-sm);font-variant-numeric:tabular-nums;transition:opacity 180ms var(--ease)}
 #before{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none}
 #cmpLine{position:absolute;top:0;bottom:0;width:2px;background:var(--sel);display:none;pointer-events:none;box-shadow:0 0 0 1px #fff8}
-#sel{position:absolute;border:1.5px solid var(--sel);background:rgba(37,99,235,.12);display:none;pointer-events:none;border-radius:2px}
+.dpad{display:grid;grid-template-columns:repeat(3,40px);gap:4px;justify-content:center}.dpad button{padding:6px 0;font-size:14px;line-height:1}.dpad .sp{visibility:hidden}
+#hBoxInfo{font-size:11px;color:var(--muted);line-height:1.7;font-variant-numeric:tabular-nums;text-align:center}
+#sel,#hSel{position:absolute;border:1.5px solid var(--sel);background:rgba(194,65,12,.10);display:none;pointer-events:none;border-radius:2px}
 #sel.pulse{animation:selPulse 480ms var(--ease)}
-@keyframes selPulse{0%{box-shadow:0 0 0 0 rgba(37,99,235,.45)}100%{box-shadow:0 0 0 12px rgba(37,99,235,0)}}
-#empty{color:var(--muted);font-size:14px;text-align:center;margin-top:16vh;line-height:2.2;animation:pageIn var(--t-slow) var(--ease)}
-#empty .big{font-size:17px;color:var(--text);font-weight:600}
-.panel{width:var(--panel-w);flex:none;background:var(--surface);border-left:1px solid var(--border);padding:var(--sp-4);overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:var(--sp-4);min-height:0}
-.panel h3{margin:0;font-size:var(--fs-md)}
+@keyframes selPulse{0%{box-shadow:0 0 0 0 rgba(194,65,12,.45)}100%{box-shadow:0 0 0 12px rgba(194,65,12,0)}}
+#empty,#hEmpty{margin:auto;color:var(--muted);font-size:14px;text-align:center;margin-top:16vh;line-height:2.2;animation:pageIn var(--t-slow) var(--ease)}
+#empty .big,#hEmpty .big{font-size:17px;color:var(--text);font-weight:600}
+.panel{width:var(--panel-w);flex:none;background:#f5f2eb;border-left:1px solid var(--border);padding:var(--sp-4);overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:var(--sp-4);min-height:0}
+.panel h3{margin:0;font-size:var(--fs-md);letter-spacing:.02em}
+.stepbar{display:flex;gap:4px;flex-wrap:wrap}
+.stepbar span{font-size:11px;color:var(--muted);background:var(--surface);border:1px solid var(--border);border-radius:99px;padding:2px 8px;white-space:nowrap;transition:border-color var(--t) var(--ease),color var(--t) var(--ease)}
+.stepbar b{color:var(--sel);font-weight:700}
+.cap2{font-size:11px;font-weight:600;letter-spacing:.08em;color:var(--muted);border-top:1px dashed #d6d0c4;padding-top:var(--sp-3)}
 label{font-size:var(--fs-sm);color:var(--muted);display:block;margin-bottom:5px}
-input[type=text],select{width:100%;min-width:0;min-height:var(--ctl-h);padding:var(--sp-2) 10px;border:1px solid var(--border-strong);border-radius:var(--r-md);font:inherit;font-size:var(--fs-lg);background:#fff}background:#fff;
-  transition:border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
+input[type=text],select,textarea{width:100%;min-width:0;min-height:var(--ctl-h);padding:var(--sp-2) 10px;border:1px solid var(--border-strong);border-radius:var(--r-md);font:inherit;font-size:var(--fs-lg);background:#fff;transition:border-color var(--t-fast) var(--ease),box-shadow var(--t-fast) var(--ease)}
+textarea{resize:vertical;line-height:1.6}
 input[type=text]:hover{border-color:#a1a1aa}
 input[type=text]:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(24,24,27,.10)}
 input[type=range]{width:100%;accent-color:var(--sel)}
@@ -122,7 +128,9 @@ input[type=range]{width:100%;accent-color:var(--sel)}
 #warn{font-size:12px;color:var(--warn-text);background:var(--warn-bg);border:1px solid var(--warn-border);border-radius:8px;padding:10px 12px;line-height:1.7;display:none}
 #warn.show{display:block;animation:pageIn var(--t) var(--ease)}
 details{font-size:11px;color:#a1a1aa;line-height:1.9}
-details summary{cursor:pointer;color:var(--muted);font-size:12px}
+details summary{cursor:pointer;color:var(--muted);font-size:12px;padding:4px 0;transition:color var(--t-fast) var(--ease)}details summary:hover{color:var(--text)}details[open]>*:not(summary){animation:pageIn var(--t) var(--ease)}
+details.adv{border-top:1px dashed var(--border);padding-top:2px}
+details.adv[open]{padding-bottom:4px}
 #pages{display:none;flex-wrap:wrap;gap:6px}
 #pages button{padding:4px 9px;font-size:12px}#pages button.on{background:var(--accent);color:#fff}
 #words{display:flex;flex-direction:column;gap:5px}
@@ -131,7 +139,7 @@ details summary{cursor:pointer;color:var(--muted);font-size:12px}
 #cmpBox.show{display:block;animation:pageIn var(--t) var(--ease)}
 footer{height:var(--footer-h);flex:none;display:flex;align-items:center;gap:16px;white-space:nowrap;overflow:hidden;padding:0 14px;background:var(--surface);border-top:1px solid var(--border);font-size:11px;color:var(--muted)}
 #stFile,#stMsg{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-#stMsg{transition:color var(--t) var(--ease)}#stMsg.ok{color:var(--ok)}#stMsg.err{color:var(--danger)}
+#stMsg{transition:color var(--t) var(--ease)}#stMsg.ok{color:var(--ok)}#stMsg.err{color:var(--danger)}#stMsg.warn{color:var(--warn-text);font-weight:600}
 footer .sp{flex:1}
 #drop{position:fixed;inset:12px;background:rgba(24,24,27,.88);color:#fff;display:none;place-items:center;font-size:18px;z-index:9;pointer-events:none;border:2px dashed #ffffff66;border-radius:16px}
 #drop.on{display:grid;animation:dropIn 160ms var(--ease)}
@@ -149,8 +157,8 @@ footer .sp{flex:1}
 </style></head><body>
 <header>
 <button id="sbBtn" title="折叠侧栏 Ctrl+B" aria-label="折叠侧栏">☰</button>
-<div class="logo">S</div><b>ScanText</b><span class="ver">V2.1 · 构建26</span>
-<div id="tabs" role="tablist"><button id="tabWelcome" class="on" role="tab">欢迎</button><button id="tabEditor" role="tab">编辑</button></div>
+<div class="logo">摹</div><b>摹字 MoType</b><span class="ver">V2.1 · 构建40</span>
+<div id="tabs" role="tablist"><button id="tabWelcome" class="on" role="tab">欢迎</button><button id="tabEditor" role="tab">文字替换</button><button id="tabHand" role="tab">手写字</button></div>
 <div class="sp"></div>
 <button id="openBtn">打开图片 / PDF</button>
 <button id="saveBtn" class="primary" disabled>导出</button>
@@ -162,26 +170,28 @@ footer .sp{flex:1}
 <div class="cap">工作区</div>
 <button class="nav on" id="navWelcome"><span class="dot"></span>欢迎页</button>
 <button class="nav" id="navEditor"><span class="dot"></span>文字替换</button>
+<button class="nav" id="navHand"><span class="dot"></span>模仿手写字</button>
 <div class="cap">说明</div>
 <button class="nav" id="navHelp"><span class="dot"></span>使用方法</button>
 <button class="nav" id="navSettings"><span class="dot"></span>设置</button>
-<div class="foot">轻量 · 离线 · 无遥测<br>字体大小颜色自动匹配原文<br>新版安装包直接覆盖升级</div>
+<div class="foot">离线运行<br>字体大小颜色自动对齐原文</div>
 </div></aside>
 
 <section id="welcome" class="on">
-<h1 id="greet">欢迎使用 ScanText</h1>
-<div class="sub">图片、扫描件、PDF 里的文字，改完和原图融为一体。只改你选中的字，图标、小字、背景像素不动；新字在原图里有同字时直接拼原字，没有才自动匹配字体、字号、颜色、粗细和模糊。</div>
+<h1 id="greet">改图片里的字</h1>
+<div class="sub">打开图片或 PDF，框住一行字，填新字。没选中的像素不动。</div>
 <div class="cards">
-<button class="card" id="cardOpen"><b>打开图片 / PDF</b><span>JPG、PNG、WebP、BMP、GIF、TIFF、TGA 等，PDF 多页预览改字后导出。</span></button>
-<button class="card" id="cardEdit"><b>继续编辑</b><span>拖框选字，软件自动识别原文字，只填新文字，一键替换，可撤销。</span></button>
-<button class="card" id="cardHelp"><b>使用方法</b><span>三步：打开 → 框选 → 输入新字。用户不用选字体。</span></button>
+<button class="card" id="cardOpen"><b>打开图片 / PDF</b><span>图片和 PDF 都行，PDF 多页也能改。</span></button>
+<button class="card" id="cardEdit"><b>去改字</b><span>打开图，框选一行字替换。</span></button>
+<button class="card" id="cardHand"><b>模仿手写字</b><span>选纸、打字、框个位置写出来。也能学你的字。</span></button>
+<button class="card" id="cardHelp"><b>使用方法</b><span>打开、框选、填新字。不用选字体。</span></button>
 </div>
 <div style="margin:0 0 18px"><button class="primary" id="startBtn" style="padding:9px 22px;font-size:14px">开始使用</button> <span style="font-size:var(--fs-sm);color:var(--muted)">之后启动直接进编辑页，欢迎页可从左侧栏重开</span></div>
 <div class="steps" id="helpBox">
 <b>1. 打开</b> 图片或 PDF（也可把文件拖进窗口）<br>
 <b>2. 拖框</b> 选中要改的那一行字，软件自动识别原文字，只填「新文字」<br>
 <b>3. 替换</b> 只改变化的字，其余像素不动；导出 PNG / JPG / PDF<br>
-<span style="color:#71717a">带签名的 PDF 修改后签名会被破坏并提示，不会保留看似有效的签名。原文字由内置 OCR 沿文字边缘逐像素分割、逐字识别，低置信会提示核对。</span>
+<span style="color:#71717a">带签名的 PDF 改完签名就失效，会提示你。原文字自动识别，拿不准会让你核对。</span>
 </div>
 </section>
 
@@ -192,19 +202,30 @@ footer .sp{flex:1}
 </div>
 <div class="panel">
 <h3>文字替换</h3>
+<div class="stepbar"><span><b>1</b> 打开</span><span><b>2</b> 框选识别</span><span><b>3</b> 填新字替换</span><span><b>4</b> 导出</span></div>
 <div id="warn" role="alert"></div>
 <div id="pagesWrap" style="display:none"><label>PDF 页</label><div id="pages"></div></div>
 <div><label for="orig">原文字（框选后自动识别，可修正）</label><input type="text" id="orig" placeholder="框选后自动识别"></div>
-<div><label for="text">新文字</label><input type="text" id="text" placeholder="例如：办公出口"></div>
+<div><label for="text">新文字</label><input type="text" id="text" placeholder="输入要换成的文字"></div>
 <button id="apply" class="primary" disabled>替换文字</button>
 <div class="row"><button id="undo" disabled>撤销</button><button id="ocrBtn" disabled>重新识别原文字</button></div>
-<div><label>像素级放大（800%-1600% 最近邻不模糊）</label>
+<details open><summary>PDF 多页查找替换 · 扫描查验</summary>
+<div><label for="findText">查找</label><input type="text" id="findText" placeholder="要找的文字"></div>
+<div><label for="replText">替换为</label><input type="text" id="replText" placeholder="换成的文字"></div>
+<div class="row"><button id="scanBtn">扫描查验（标红拿不准的字）</button><button id="replaceAllBtn" class="primary">全部替换</button></div>
+<div style="font-size:11px;color:var(--muted);line-height:1.7">扫描后逐字显示识别结果，<span style="color:#d92d20;font-weight:700">红色</span>是把握不准的字。点红字跳到原文档位置高亮，改对后点「修正回填」。</div>
+<div id="scanOut" style="font-size:14px;line-height:2;word-break:break-all"></div>
+<div class="row" id="fixRow" style="display:none"><input type="text" id="fixText" placeholder="改对的字"><button id="fixApply" class="primary">修正回填</button></div>
+</details>
+
+<div><label>缩放（按住 Ctrl 滚轮无极缩放，空格拖拽平移）</label>
 <div class="zoomrow"><button id="zoomOut" title="Ctrl+-">−</button><span id="zoomPct">适应</span><button id="zoomIn" title="Ctrl++">+</button>
-<button id="zoomFit" title="Ctrl+0">适应</button><button id="zoom800">800%</button><button id="zoom1600">1600%</button></div>
-<div class="zoomrow" style="margin-top:6px"><label style="margin:0"><input type="checkbox" id="gridOn" checked> 像素网格</label>
-<button id="pickBtn">吸管取色</button></div>
-<div id="pixInfo">移动鼠标查看像素坐标与色号；Ctrl+滚轮缩放</div>
-<canvas id="mag" width="15" height="15" style="margin-top:6px"></canvas></div>
+<button id="zoomFit" title="Ctrl+0">适应</button></div>
+<details class="adv"><summary>高级设置（不用改也能用）</summary>
+<div class="zoomrow"><button id="zoom800">800%</button><button id="zoom1600">1600%</button>
+<label style="margin:0"><input type="checkbox" id="gridOn" checked> 像素网格（放大 400% 以上显示）</label></div>
+</details>
+<div style="font-size:11px;color:var(--muted);line-height:1.7">Ctrl+滚轮无极缩放 · 空格+拖拽平移 · 左键拖框选字</div></div>
 <div id="words"></div>
 <div id="info" aria-live="polite"></div>
 <div id="cmpBox"><label>改前 / 改后对比（拖滑杆，或按住按钮看原图）</label>
@@ -214,28 +235,129 @@ footer .sp{flex:1}
 <button data-exp="png">PNG</button><button data-exp="jpg">JPG</button><button data-exp="pdf">PDF</button></div><label>导出质量（默认原图，自动去除定位/EXIF信息）</label><div class="row"><select id="expQuality"><option value="original">原图质量</option><option value="high">高质量</option><option value="compressed">压缩图</option></select>
 </div><div style="font-size:11px;color:#71717a;line-height:1.7;margin-top:6px">导出重新编码，不复制源文件元数据：定位、EXIF、设备信息默认去除。</div></div></div>
 <details><summary>快捷键与说明</summary>
-<kbd>Ctrl+O</kbd> 打开 · <kbd>Ctrl+S</kbd> 导出 · <kbd>Ctrl+Z</kbd> 撤销 · <kbd>Ctrl+B</kbd> 侧栏 · <kbd>Ctrl++</kbd>/<kbd>Ctrl+-</kbd> 像素缩放 · <kbd>Ctrl+0</kbd> 适应<br>
+<kbd>Ctrl+O</kbd> 打开 · <kbd>Ctrl+S</kbd> 导出 · <kbd>Ctrl+Z</kbd> 撤销 · <kbd>Ctrl+B</kbd> 侧栏 · <kbd>Ctrl++</kbd>/<kbd>Ctrl+-</kbd> 缩放 · <kbd>Ctrl+0</kbd> 适应 · Ctrl+滚轮无极缩放 · 空格+拖拽平移<br>
 字色、字号、笔画、倾斜、辉光由程序采样原文自动匹配；同字优先拼原图字形。
 </details>
 </div>
 </section>
+
+<section id="hand">
+<div id="hStage">
+<div id="hEmpty"><span class="big">选个纸张模板开始写</span><br>或导入自己的模板图，拖框选好位置，键盘输入写出来<br><button class="primary" onclick="document.querySelector('[data-paper=lined]').click()">用横线纸</button></div>
+<div id="hWrap" style="display:none"><canvas id="hcv"></canvas><div id="hSel"></div></div>
+</div>
+<div class="panel">
+<h3>模仿手写字</h3>
+<div class="stepbar"><span><b>1</b> 选纸/导入</span><span><b>2</b> 框选位置</span><span><b>3</b> 输入内容</span><span><b>4</b> 写出导出</span></div>
+<label>纸张模板（也可导入自己的模板图）</label>
+<div class="row">
+<button data-paper="blank">空白</button><button data-paper="lined">横线</button>
+<button data-paper="grid">方格</button><button data-paper="letter">信纸</button>
+</div>
+<div class="row" style="margin-top:6px">
+<button id="tplImport">导入文件直接续写</button>
+<button id="sampleImport">导入样本学我的字</button>
+</div>
+<input type="file" id="tplFile" hidden accept="image/*,.pdf">
+<input type="file" id="sampleFile" hidden accept="image/*,.pdf">
+<div style="font-size:11px;color:var(--muted);line-height:1.7">两条路：<b>学我的字</b>先框选确认学习，再续写；<b>直接续写</b>导入文件当纸面，框选空白处直接写，不学习。</div>
+<div id="sampleInfo" style="font-size:12px;color:var(--muted);line-height:1.7">学我的字：导入照片/PDF 后框选确认才学习，学会后在空白处框选续写。出现过的字用原字形，新字按你的间距轻重模仿，基线默认齐平。</div>
+<button id="sampleConfirm" class="primary" style="width:100%;margin-top:6px;display:none">框选的都是我写的，开始学习</button>
+<div style="font-size:11px;color:var(--muted);line-height:1.7">
+<label for="libProfile">字形库配置文件（学习存入它，续写也用它）</label>
+<div class="row"><select id="libProfile"><option value="默认">默认</option></select>
+<button id="libNew">新建</button></div>
+<div class="row" style="margin-top:4px">
+<button id="libRename">改名</button><button id="libDelete">删除</button>
+<button id="libExport">导出</button><button id="libImport">导入</button></div>
+<input type="file" id="libFile" hidden accept=".tsv,.txt">
+<span id="libInfo">我的字形库：读取中…</span>
+<button id="libClear" style="min-height:24px;padding:2px 10px;font-size:11px">清空当前库</button><br>
+可建多个库分开存（如自己、家人）；学过的字存在本机，喂得越多越像。不外发。</div>
+<div class="cap2">字体与笔（默认自动匹配 + 中性笔；导入样本后学你的字）</div>
+<label for="handStyle">手写字体样式</label>
+<select id="handStyle">
+<option value="auto">自动（学样本后匹配最像的）</option>
+<option value="maoken">猫啃硬笔楷书（硬笔）</option>
+<option value="lxgw">霞鹜文楷轻便（硬笔细）</option>
+<option value="mashan">马善政（行楷）</option>
+<option value="zhimang">志莽行（行书）</option>
+<option value="longcang">龙藏（草书）</option>
+<option value="liujian">柳建毛草（毛笔草）</option>
+<option value="kuaile">站酷快乐体（随手写）</option>
+<option value="huangyou">站酷庆科黄油体（粗圆）</option>
+<option value="xiaowei">站酷小薇体（秀气）</option>
+<option value="kai">楷体</option>
+<option value="caveat">Caveat（英文手写）</option>
+<option value="kalam">Kalam（英文随手）</option>
+<option value="patrick">Patrick Hand（英文工整）</option>
+<option value="architects">Architects Daughter（英文细）</option>
+<option value="indie">Indie Flower（英文圆）</option>
+<option value="gochi">Gochi Hand（英文潦草）</option>
+</select>
+<label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="inkAuto" checked> 字颜色自动（学样本用样本墨色，没样本用笔色）</label>
+<label for="inkColor">字颜色（取消自动后可选）</label>
+<input type="color" id="inkColor" value="#202028" disabled style="width:100%;height:32px;border:1px solid var(--border-strong);border-radius:var(--r-md);background:#fff;padding:2px">
+<label for="handPen">笔型</label>
+<select id="handPen">
+<option value="gel">中性笔（均匀清晰）</option>
+<option value="fountain">钢笔（墨色沉积）</option>
+<option value="ballpoint">圆珠笔（细、颗粒感）</option>
+<option value="brush">毛笔（粗、渗墨）</option>
+<option value="water">水笔（粗、半透明）</option>
+</select>
+<details class="adv"><summary>高级设置（不用改也能写）</summary>
+<label for="sampleTier">样本里有大标题时学哪一档（默认学正文）</label>
+<select id="sampleTier">
+<option value="auto">自动：学正文（占多数的那档）</option>
+<option value="large">学大字档（标题大小）</option>
+<option value="small">学小字档（正文大小）</option>
+</select>
+<label for="sampleText">样本里写的字（可选，填了原字形对位更准，一行对应一行）</label>
+<textarea id="sampleText" rows="2" placeholder="不填就自动识别样本文字"></textarea>
+<label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="snapOn" checked> 基线吸附横线（默认开，0偏移）</label><label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="driftOn"> 基线漂移（默认关，字底齐平；打开后逐字上下漂）</label>
+<label for="driftAmt">漂移量 <span id="driftVal">8%</span></label>
+<input type="range" id="driftAmt" min="1" max="22" value="8" disabled>
+</details>
+<label for="handText">要写的内容（键盘输入）</label>
+<textarea id="handText" rows="3" placeholder="例如：今天天气不错，我们去公园。"></textarea>
+<button id="handWrite" class="primary" style="width:100%;margin-top:6px">写到框选区</button>
+<div style="font-size:11px;color:var(--muted);line-height:1.7;margin-top:4px">先在图上拖框选好要写的位置，再点上面按钮，字会自动排进框里。</div>
+<div id="hBoxInfo">未框选</div>
+<details class="adv"><summary>框选微调（高级，默认自动贴线）</summary>
+<label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="snapOn" checked> 自动贴横线 / 方格（拖框时磁吸对齐，按住 Alt 临时不贴）</label>
+<div class="dpad">
+<span class="sp"></span><button data-nudge="0,-1" title="上移 1 像素（Shift 点 10 像素）">↑</button><span class="sp"></span>
+<button data-nudge="-1,0" title="左移 1 像素（Shift 点 10 像素）">←</button><button id="hSnapNow" title="把当前框贴到最近的横线/方格">贴线</button><button data-nudge="1,0" title="右移 1 像素（Shift 点 10 像素）">→</button>
+<span class="sp"></span><button data-nudge="0,1" title="下移 1 像素（Shift 点 10 像素）">↓</button><span class="sp"></span>
+</div>
+<div style="font-size:11px;color:var(--muted);line-height:1.7">微调：方向键逐像素移动框 · Shift+方向键 10 像素 · Alt+方向键改宽高</div></details>
+<div class="row"><button id="handUndo" disabled>撤销</button><button id="handExport" disabled>导出 PNG</button></div>
+<div class="zoomrow"><button id="hZoomOut" title="缩小">−</button><span id="hZoomPct" style="text-align:center;font-size:var(--fs-sm)">适应</span><button id="hZoomIn" title="放大">+</button>
+<button id="hZoomFit">适应</button></div>
+<div style="font-size:11px;color:var(--muted);line-height:1.7">缩放：按住 Ctrl 滚轮无极缩放 · 空格+拖拽平移 · 左键拖框选位置（自动贴横线/方格）</div>
+</div>
+</section>
 <section id="settings" style="flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:var(--sp-6) var(--sp-7)">
 <h1 style="font-size:var(--fs-xl);margin:0 0 18px">设置</h1>
+<div class="steps" style="margin-bottom:14px"><b>默认已调好，打开就能用</b><br>
+<span style="font-size:var(--fs-sm);color:var(--muted)">加速和质量自动按本机选，导出原图质量并去掉定位信息，手写默认贴线、字底齐平。下面只在想手动改时再动。</span><br>
+<button id="resetDefaults" style="margin-top:8px">恢复推荐默认</button></div>
 <div class="steps" style="margin-bottom:14px"><b>加速方式</b><br>
 <label style="display:inline-block;margin-right:16px;font-size:var(--fs-md);color:var(--text)"><input type="radio" name="accel" value="auto"> 自动（推荐）</label>
 <label style="display:inline-block;margin-right:16px;font-size:var(--fs-md);color:var(--text)"><input type="radio" name="accel" value="gpu"> GPU 优先</label>
 <label style="display:inline-block;font-size:var(--fs-md);color:var(--text)"><input type="radio" name="accel" value="cpu"> 仅 CPU</label>
 <div id="accelInfo" style="font-size:var(--fs-sm);color:var(--muted);line-height:1.9;margin-top:8px">检测本机加速能力中…</div>
-<div style="font-size:var(--fs-sm);color:var(--muted);line-height:1.9">已接入 MI-GAN 轻量擦字模型（28MB，MIT）：Windows 优先 DirectML，其次 CUDA，检测不到 GPU 时自动 CPU 推理/原算法回退，不报错。纹理背景擦字走模型，平坦背景走原调和修复更干净。</div></div>
+<div style="font-size:var(--fs-sm);color:var(--muted);line-height:1.9">有显卡就用显卡加速擦字，没有就自动用 CPU，功能一样，不报错。</div></div>
 <div class="steps" style="margin-bottom:14px"><b>质量档（按配置缩放，配置越高效果越好）</b><br>
 <label style="display:inline-block;margin-right:16px;font-size:var(--fs-md);color:var(--text)"><input type="radio" name="quality" value="auto"> 自动（推荐）</label>
 <label style="display:inline-block;margin-right:16px;font-size:var(--fs-md);color:var(--text)"><input type="radio" name="quality" value="fluid"> 流畅</label>
 <label style="display:inline-block;margin-right:16px;font-size:var(--fs-md);color:var(--text)"><input type="radio" name="quality" value="balanced"> 均衡</label>
 <label style="display:inline-block;font-size:var(--fs-md);color:var(--text)"><input type="radio" name="quality" value="extreme"> 极致</label>
-<div style="font-size:var(--fs-sm);color:var(--muted);line-height:1.9">流畅（最低档 内存4GB/显存2GB）：校准样本3、搜索粗、重试1轮、超采样2x、像素上限1200万、并行1，保证能跑。<br>
+<details><summary>各档区别（高级）</summary><div style="font-size:var(--fs-sm);color:var(--muted);line-height:1.9">流畅（最低档 内存4GB/显存2GB）：校准样本3、搜索粗、重试1轮、超采样2x、像素上限1200万、并行1，保证能跑。<br>
 均衡（内存8GB/显存4GB 参考）：样本5、搜索中、重试3轮、超采样3x、像素上限2400万、并行2。<br>
 极致（大内存大显存）：样本6、搜索密、重试5轮、超采样4x、像素上限4800万、并行4，校准更准、耗时更长。<br>
-分档擦字：流畅小上下文一遍、均衡中上下文、极致大上下文两遍，配置越高效果越好；LaMa 重模型未打包，不冒充。</div></div>
+档位越高，擦字看的范围越大、修得越细，耗时也越长。</div></details></div>
 <div class="steps" style="margin-bottom:14px"><b>本机配置与门槛</b>
 <div id="tierInfo" style="font-size:12px;color:#3f3f46;line-height:1.9">检测中…</div>
 <div style="font-size:var(--fs-sm);color:var(--muted);line-height:1.9">
@@ -243,7 +365,7 @@ footer .sp{flex:1}
 推荐档：4 核及以上 CPU、8GB 内存、显存 4GB 及以上，Windows 10 1809+（WebView2）。<br>
 无独显 / 显存不足 2GB：自动走 CPU 模式并提示，功能不缺，单图约数秒。<br>
 内存低于 4GB：低于门槛，提示风险并降级（建议缩小图片、关闭重模型；当前无重模型）。<br>
-设计预算（估算，非实测）：按 4GB 内存 + 2GB 显存设计——擦字模型 MI-GAN 权重 28MB，512 内部工作尺寸，推理激活远低于显存 2GB；图片工作集按 RGBA 4 字节/像素、多份缓冲估算，约 2400 万像素单份约 96MB，撤销/缓存上限按 256MB 设计，整机占用留足系统余量。依据：本机 4 核实测单图替换约 0.8–2 秒；无 GPU 时 CPU 推理约数秒。</div></div>
+内存 4GB 就能跑；图越大越慢，超大图建议先缩小。</div></div>
 <div class="steps"><b>欢迎页</b><br>
 <button id="reWelcome">重新查看欢迎页 / 新手引导</button>
 <button id="resetWelcome">下次启动再显示欢迎页</button>
@@ -265,8 +387,7 @@ document.getElementById('navEditor').classList.add('on');}}catch(e){}</script>
 const $=id=>document.getElementById(id);
 let img=new Image(),curB64="",beforeB64="",history=[],box=null,drag=null,fileName="",pdfB64="",pdfPages=0,curPage=0,pageCache={};
 const cv=$('cv'),ctx=cv.getContext('2d'),sel=$('sel');
-const hour=new Date().getHours();
-$('greet').textContent=(hour<6?'夜深了':hour<12?'上午好':hour<18?'下午好':'晚上好')+'，欢迎使用 ScanText';
+$('greet').textContent='改图片里的字';
 let toastTimer=null;
 const WELCOME_KEY='scantext.welcomed.v1';
 let welcomed=false;try{welcomed=localStorage.getItem(WELCOME_KEY)==='1';}catch(e){}
@@ -275,37 +396,59 @@ function toast(t,err){
   const el=$('toast');el.textContent=t;el.className='on'+(err?' err':'');
   clearTimeout(toastTimer);toastTimer=setTimeout(()=>el.className='',2600);
 }
+const esc=t=>String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function msg(t,kind){const el=$('stMsg');el.textContent=t;el.className=kind||'';}
+function elapsedTimer(btn,label){
+  const t0=Date.now();
+  const tick=()=>{const s=Math.round((Date.now()-t0)/1000);
+    btn.textContent=label+'… '+s+'秒';
+    msg(label+'中… 已用 '+s+' 秒'+(s>=20?'（样本大时会久一点，超时会自动停）':''));};
+  tick();const iv=setInterval(tick,1000);
+  return ()=>clearInterval(iv);
+}
 function busy(on){
   const b=$('busy');
   if(on){b.className='on';}
   else{b.className='done';setTimeout(()=>{if(b.className==='done')b.className='';},420);}
 }
 function go(which){
-  for(const s of['welcome','editor','settings']){const el=$(s);const was=el.classList.contains('on');
+  for(const s of['welcome','editor','hand','settings']){const el=$(s);const was=el.classList.contains('on');
     el.classList.toggle('on',s===which);
     if(s===which&&!was){el.style.animation='none';void el.offsetWidth;el.style.animation='';}}
   $('tabWelcome').classList.toggle('on',which==='welcome');
   $('tabEditor').classList.toggle('on',which==='editor');
+  $('tabHand').classList.toggle('on',which==='hand');
   $('tabWelcome').setAttribute('aria-selected',which==='welcome');
   $('tabEditor').setAttribute('aria-selected',which==='editor');
+  $('tabHand').setAttribute('aria-selected',which==='hand');
   $('navWelcome').classList.toggle('on',which==='welcome');
   $('navEditor').classList.toggle('on',which==='editor');
+  $('navHand').classList.toggle('on',which==='hand');
+  $('navSettings').classList.toggle('on',which==='settings');
+  $('navHelp').classList.remove('on');
+  if(which==='hand'&&!hB64&&!hLoading)loadPaper('lined');
 }
 $('tabWelcome').onclick=$('navWelcome').onclick=()=>go('welcome');
 $('tabEditor').onclick=$('navEditor').onclick=()=>go('editor');
+$('tabHand').onclick=$('navHand').onclick=()=>{markWelcomed();go('hand');};
+$('cardHand').onclick=()=>{markWelcomed();go('hand');};
 $('cardEdit').onclick=()=>{markWelcomed();go('editor');};
-$('navSettings').onclick=()=>{go('settings');$('navSettings').classList.add('on');};
+$('navSettings').onclick=()=>go('settings');
 $('navHelp').onclick=$('cardHelp').onclick=()=>{go('welcome');$('helpBox').scrollIntoView({behavior:'smooth'});};
 $('startBtn').onclick=()=>{markWelcomed();const w=$('welcome');w.classList.add('leaving');setTimeout(()=>{w.classList.remove('leaving');go('editor');},180);};
 $('openBtn').onclick=$('cardOpen').onclick=()=>{markWelcomed();$('file').click();};
 $('sbBtn').onclick=()=>document.body.classList.toggle('sb-off');
-async function api(path,payload){
-  if(window.__TAURI__&&window.__TAURI__.core){
-    return JSON.parse(await window.__TAURI__.core.invoke('api',{req:'POST '+path,body:JSON.stringify(payload)}));
-  }
-  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-  return r.json();
+async function api(path,payload,timeoutMs){
+  const run=(async()=>{
+    if(window.__TAURI__&&window.__TAURI__.core){
+      return JSON.parse(await window.__TAURI__.core.invoke('api',{req:'POST '+path,body:JSON.stringify(payload)}));
+    }
+    const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    return r.json();
+  })();
+  if(!timeoutMs)return run;
+  // 构建32: 超时把界面还给用户,不再无限卡在替换中/识别中
+  return Promise.race([run,new Promise((_,rej)=>setTimeout(()=>rej(new Error('处理超时（'+Math.round(timeoutMs/1000)+'秒），图可能太大或框太宽，缩小框选再试')),timeoutMs))]);
 }
 function setCompare(){
   const v=+$('cmp').value,before=$('before'),line=$('cmpLine');
@@ -329,7 +472,9 @@ function show(b64,keepBefore){
 }
 async function openPdf(b64,name){
   busy(true);
-  const info=await api('/api/pdf-info',{pdf:b64});busy(false);
+  let info;try{info=await api('/api/pdf-info',{pdf:b64},60000);}
+  catch(e){busy(false);msg('PDF 打开失败：'+e.message,'err');toast('PDF 打开失败，换个文件试试',true);return;}
+  busy(false);
   if(info.error){msg(info.error,'err');toast(info.error,true);return;}
   pdfB64=b64;pdfPages=info.pages;pageCache={};curPage=0;
   $('warn').className=info.signed?'show':'';
@@ -346,7 +491,9 @@ async function loadPage(i){
   [...$('pages').children].forEach((b,j)=>b.classList.toggle('on',j===i));
   if(!pageCache[i]){
     msg('渲染第 '+(i+1)+' 页…');busy(true);
-    const d=await api('/api/pdf-page',{pdf:pdfB64,page:i,dpi:200});busy(false);
+    let d;try{d=await api('/api/pdf-page',{pdf:pdfB64,page:i,dpi:200},60000);}
+    catch(e){busy(false);msg('第 '+(i+1)+' 页打开失败：'+e.message,'err');toast('这一页打开失败，再点一次试试',true);return;}
+    busy(false);
     if(d.error){msg(d.error,'err');toast(d.error,true);return;}
     pageCache[i]=d.image;
   }
@@ -362,19 +509,19 @@ function openFile(f){
     pdfB64="";pdfPages=0;$('pages').style.display='none';$('pagesWrap').style.display='none';$('warn').className='';
     const im=new Image();
     im.onload=()=>{const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;
-      c.getContext('2d').drawImage(im,0,0);history=[];$('undo').disabled=true;$('info').className='';
-      show(c.toDataURL('image/png').split(',')[1]);msg('已打开，拖框选字');const px=im.naturalWidth*im.naturalHeight;if(window.__tier==='low'&&px>12000000)toast('图片较大且内存低于 4GB 门槛，处理可能较慢，建议先缩小',true);else if(px>(window.__maxPixels||24000000))toast('图片超过当前质量档像素上限，处理可能较慢，可切更高档或先缩小',true);toast('已打开 '+f.name);};
+      c.getContext('2d').drawImage(im,0,0);history=[];$('undo').disabled=true;$('info').className='';box=null;sel.style.display='none';$('orig').value='';$('apply').disabled=true;
+      show(canvasBlank(c)?b64:c.toDataURL('image/png').split(',')[1]);msg('已打开，拖框选字');const px=im.naturalWidth*im.naturalHeight;if(window.__tier==='low'&&px>12000000)toast('图片较大且内存低于 4GB 门槛，处理可能较慢，建议先缩小',true);else if(px>(window.__maxPixels||24000000))toast('图片超过当前质量档像素上限，处理可能较慢，可切更高档或先缩小',true);toast('已打开 '+f.name);};
     im.onerror=()=>{msg('图片解码失败，换个格式试试','err');toast('图片解码失败，换个格式试试',true);};
     im.src=r.result;
   };
   r.readAsDataURL(f);
 }
-$('file').onchange=e=>openFile(e.target.files[0]);
+$('file').onchange=e=>{openFile(e.target.files[0]);e.target.value='';};
 let dragDepth=0;
 window.addEventListener('dragenter',e=>{e.preventDefault();dragDepth++;$('drop').className='on';});
 window.addEventListener('dragover',e=>e.preventDefault());
 window.addEventListener('dragleave',e=>{dragDepth=Math.max(0,dragDepth-1);if(!dragDepth)$('drop').className='';});
-window.addEventListener('drop',e=>{e.preventDefault();dragDepth=0;$('drop').className='';openFile(e.dataTransfer.files[0]);});
+window.addEventListener('drop',e=>{e.preventDefault();dragDepth=0;$('drop').className='';const f=e.dataTransfer.files[0];if($('hand').classList.contains('on'))openHandFile(f);else openFile(f);});
 function pos(e){const r=cv.getBoundingClientRect();
   return{x:(e.clientX-r.left)*cv.width/r.width,y:(e.clientY-r.top)*cv.height/r.height};}
 function drawSel(){
@@ -384,34 +531,124 @@ function drawSel(){
   sel.style.width=box.w*r.width/cv.width+'px';sel.style.height=box.h*r.height/cv.height+'px';
 }
 window.addEventListener('resize',drawSel);
-cv.onmousedown=e=>{drag=pos(e);};
+// PDF多页查找替换+扫描查验:标红低置信字,点击定位高亮,修正回填
+let fixTarget=null;
+$('scanBtn').onclick=async()=>{
+  if(!pdfB64){toast('先打开一个 PDF',true);return;}
+  busy(true);msg('逐页扫描识别中…');
+  try{
+    const d=await api('/api/pdf-scan',{pdf:pdfB64,find:$('findText').value},300000);
+    busy(false);
+    if(d.error){toast(d.error,true);return;}
+    const out=$('scanOut');out.innerHTML='';
+    let red=0;
+    d.pages.forEach(pg=>{
+      const head=document.createElement('div');
+      head.innerHTML='<b>第 '+(pg.page+1)+' 页</b>'+(pg.lines.length?'':'（没识别到文字）');
+      out.appendChild(head);
+      pg.lines.forEach(ln=>{
+        const div=document.createElement('div');
+        (ln.chars.length?ln.chars:[{text:ln.text,conf:ln.conf,x:ln.x,y:ln.y,w:ln.w,h:ln.h}])
+        .forEach(c=>{
+          const s=document.createElement('span');s.textContent=c.text;
+          s.title='置信度 '+Math.round(c.conf*100)+'% · 第'+(pg.page+1)+'页';
+          if(c.conf<0.92){s.style.color='#d92d20';s.style.fontWeight='700';red++;}
+          s.style.cursor='pointer';
+          s.onmouseenter=()=>s.style.background='#ffe4e0';
+          s.onmouseleave=()=>s.style.background='';
+          s.onclick=async()=>{
+            await loadPage(pg.page);
+            box={x:c.x,y:c.y,w:c.w,h:c.h};drawSel();
+            sel.scrollIntoView({block:'center',behavior:'smooth'});
+            fixTarget={page:pg.page,box:{...box},orig:c.text};
+            $('fixText').value=c.text;$('fixRow').style.display='flex';
+            msg('第 '+(pg.page+1)+' 页「'+c.text+'」置信度 '+Math.round(c.conf*100)+'%，改对后点修正回填');
+          };
+          div.appendChild(s);
+        });
+        out.appendChild(div);
+      });
+    });
+    msg('扫描完成：共 '+d.pages.length+' 页，命中 '+d.total_matches+' 处，标红 '+red+' 字');
+  }catch(e){busy(false);toast('扫描失败：'+e.message,true);}
+};
+$('fixApply').onclick=async()=>{
+  if(!fixTarget)return;
+  const nt=$('fixText').value;if(!nt){toast('先填改对的字',true);return;}
+  busy(true);
+  try{
+    const d=await api('/api/replace',{image:curB64,x:Math.round(fixTarget.box.x),
+      y:Math.round(fixTarget.box.y),w:Math.round(fixTarget.box.w),
+      h:Math.round(fixTarget.box.h),text:nt,orig_text:fixTarget.orig},120000);
+    busy(false);
+    if(d.error){toast(d.error,true);return;}
+    history.push(curB64);$('undo').disabled=false;
+    show(d.image);if(pdfB64)pageCache[curPage]=d.image;
+    msg('已修正回填「'+fixTarget.orig+'」→「'+nt+'」，导出保存');
+    toast('修正完成');
+  }catch(e){busy(false);toast('修正失败：'+e.message,true);}
+};
+$('replaceAllBtn').onclick=async()=>{
+  if(!pdfB64){toast('先打开一个 PDF',true);return;}
+  if(!$('findText').value){toast('先填要查找的文字',true);return;}
+  busy(true);msg('多页查找替换中…');
+  try{
+    const d=await api('/api/pdf-replace-all',{pdf:pdfB64,
+      find:$('findText').value,replace:$('replText').value},300000);
+    busy(false);
+    if(d.error){toast(d.error,true);return;}
+    d.pages.forEach(pg=>{pageCache[pg.page]=pg.image;});
+    await loadPage(curPage);
+    msg('全部替换完成：共 '+d.total_hits+' 处，导出保存');
+    toast('替换 '+d.total_hits+' 处');
+  }catch(e){busy(false);toast('替换失败：'+e.message,true);}
+};
+cv.onmousedown=e=>{if(e.button===0&&!spaceDown)drag=pos(e);};
 cv.onmousemove=e=>{if(!drag)return;const p=pos(e);
+  p.x=Math.min(Math.max(0,p.x),cv.width);p.y=Math.min(Math.max(0,p.y),cv.height);
   box={x:Math.min(drag.x,p.x),y:Math.min(drag.y,p.y),w:Math.abs(p.x-drag.x),h:Math.abs(p.y-drag.y)};
   drawSel();$('apply').disabled=!(box.w>3&&box.h>3&&$('text').value);};
 window.addEventListener('mouseup',()=>{if(drag&&box&&box.w>3&&box.h>3){sel.classList.remove('pulse','done');void sel.offsetWidth;sel.classList.add('pulse','done');setTimeout(()=>sel.classList.remove('done'),560);
   autoOcr();}drag=null;});
-async function autoOcr(){
-  if(!box||!curB64)return;
+let ocrSeq=0,ocrPromise=null;
+function autoOcr(){
+  if(!box||!curB64)return Promise.resolve();
+  const seq=++ocrSeq,myBox={...box};
+  const t0=Date.now();
+  const tick=setInterval(()=>{if(seq===ocrSeq)
+    msg('自动识别原文字中… 已用 '+Math.round((Date.now()-t0)/1000)+' 秒');},1000);
   msg('自动识别原文字中…');
+  const call=accel=>api('/api/ocr-line',{image:curB64,x:Math.round(myBox.x),y:Math.round(myBox.y),
+      w:Math.round(myBox.w),h:Math.round(myBox.h),accel:accel,quality:effectiveQuality},45000);
+  ocrPromise=(async()=>{
   try{
-    const d=await api('/api/ocr-line',{image:curB64,x:Math.round(box.x),y:Math.round(box.y),
-      w:Math.round(box.w),h:Math.round(box.h),accel:accelMode,quality:effectiveQuality});
+    let d=await call(accelMode);
+    // GPU/大模型真机出问题时自动 CPU 重试一次,不让用户干等报错
+    if((d.error||!d.text)&&accelMode!=='cpu'&&seq===ocrSeq){
+      msg('识别没出字，换 CPU 再试一次…');
+      d=await call('cpu');
+    }
+    if(seq!==ocrSeq)return;
     if(d.error){msg('自动识别失败：'+d.error+'，可手动填原文字','err');return;}
     $('orig').value=d.text||'';
     const pct=Math.round((d.conf||0)*100);
-    if(d.text&&d.conf>=0.75&&!d.note)msg('已识别原文字「'+d.text+'」（置信 '+pct+'%），填新文字后替换','ok');
-    else msg('识别原文字「'+(d.text||'空')+'」（置信 '+pct+'%）'+(d.note?'，'+d.note:'，请核对后再替换'),'err');
+    if(d.text&&d.conf>=0.75&&!d.note)msg('已识别原文字「'+d.text+'」（把握 '+pct+'%），填新文字后替换','ok');
+    else msg('识别原文字「'+(d.text||'空')+'」（把握 '+pct+'%）'+(d.note?'，'+d.note:'，请核对后再替换'),'warn');
     $('apply').disabled=!(box&&box.w>3&&$('text').value);
-  }catch(e){msg('自动识别失败，可手动填原文字','err');}
+  }catch(e){if(seq===ocrSeq)msg('自动识别失败：'+e.message+'，可手动填原文字','err');}
+  finally{clearInterval(tick);}
+  })();
+  return ocrPromise;
 }
 $('text').oninput=()=>{$('apply').disabled=!(box&&box.w>3&&$('text').value);};
 $('text').onkeydown=e=>{if(e.key==='Enter'&&!$('apply').disabled)$('apply').click();};
 $('apply').onclick=async()=>{
   if(!box||!$('text').value)return;
+  if(ocrPromise&&!$('orig').value.trim()){msg('等原文字识别完再替换…');try{await ocrPromise;}catch(e){}}
   const btn=$('apply');btn.disabled=true;btn.classList.add('loading');btn.textContent='替换中';busy(true);msg('替换中…');
   try{
     const d=await api('/api/replace',{image:curB64,x:Math.round(box.x),y:Math.round(box.y),
-      w:Math.round(box.w),h:Math.round(box.h),text:$('text').value,orig_text:$('orig').value,style:'auto',accel:accelMode,quality:effectiveQuality});
+      w:Math.round(box.w),h:Math.round(box.h),text:$('text').value,orig_text:$('orig').value,style:'auto',accel:accelMode,quality:effectiveQuality},90000);
     if(d.error){msg('失败：'+d.error,'err');toast('替换失败：'+d.error,true);return;}
     history.push(curB64);$('undo').disabled=false;
     beforeB64=curB64;$('before').src='data:image/png;base64,'+beforeB64;
@@ -429,106 +666,431 @@ $('apply').onclick=async()=>{
       +'<span class="k">匹配度</span><span class="v">'+d.match_score+'</span>'
       +'<span class="k">倾斜</span><span class="v">'+d.angle+'°</span></div>';
     msg('替换完成，可拖对比滑杆检查','ok');toast('替换完成');
-  }finally{busy(false);btn.classList.remove('loading');btn.textContent='替换文字';btn.disabled=!(box&&$('text').value);}
+  }catch(e){msg('替换失败：'+e.message,'err');toast('替换失败：'+e.message,true);}
+  finally{busy(false);btn.classList.remove('loading');btn.textContent='替换文字';btn.disabled=!(box&&$('text').value);}
 };
 $('undo').onclick=()=>{if(history.length){show(history.pop());$('undo').disabled=!history.length;
   if(pdfB64)pageCache[curPage]=curB64;msg('已撤销');toast('已撤销');}};
 $('ocrBtn').onclick=()=>{if(box)autoOcr();else msg('先拖框选中一行字','err');};
+function canvasBlank(c){try{const d=c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+  for(let i=0;i<d.length;i+=16){if(d[i]>8||d[i+1]>8||d[i+2]>8)return false;}return true;}catch(e){return false;}}
 function download(href,name){const a=document.createElement('a');a.href=href;a.download=name;a.click();}
 async function exportAs(fmt){
   if(!curB64){toast('先打开图片或 PDF',true);return;}
-  const base=(fileName||'scantext').replace(/\.[^.]+$/,'')+'-edited';
+  const base=(fileName||'motype').replace(/\.[^.]+$/,'')+'-edited';
   if(fmt==='pdf'){
     msg('导出 PDF…');busy(true);
     try{
-      const images=pdfB64?Object.keys(pageCache).sort((a,b)=>a-b).map(k=>pageCache[k]):[curB64];
+      let images=[curB64];
+      if(pdfB64){images=[];msg('导出 PDF：补齐没打开过的页…');
+        for(let i=0;i<pdfPages;i++){if(!pageCache[i]){const pd=await api('/api/pdf-page',{pdf:pdfB64,page:i,dpi:200},60000);
+          if(pd.error){msg(pd.error,'err');toast(pd.error,true);return;}pageCache[i]=pd.image;}
+          images.push(pageCache[i]);}}
       const d=await api('/api/export-pdf',{images:images,dpi:200,quality:effectiveQuality});
       if(d.error){msg(d.error,'err');toast(d.error,true);return;}
       download('data:application/pdf;base64,'+d.pdf,base+'.pdf');
-      msg('PDF 已导出（签名已破坏/移除）','ok');toast('PDF 已导出');
-    }finally{busy(false);}
+      msg($('warn').className==='show'?'PDF 已导出（原签名已失效）':'PDF 已导出','ok');toast('PDF 已导出');
+    }catch(e){msg('导出失败：'+e.message,'err');toast('导出失败，再试一次',true);}
+    finally{busy(false);}
     return;
   }
   if(fmt==='jpg'){
     const c=document.createElement('canvas');c.width=cv.width;c.height=cv.height;
     c.getContext('2d').drawImage(img,0,0);
     download(c.toDataURL('image/jpeg',({original:0.98,high:0.95,compressed:0.80})[$('expQuality').value]||0.98),base+'.jpg');
-  }else download('data:image/png;base64,'+curB64,base+'.png');
+  }else if($('expQuality').value==='original')download('data:image/png;base64,'+curB64,base+'.png');
+  else{const sc=$('expQuality').value==='high'?0.75:0.5;
+    const c=document.createElement('canvas');c.width=Math.round(cv.width*sc);c.height=Math.round(cv.height*sc);
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    download(c.toDataURL('image/png'),base+'.png');}
   msg('已导出 '+fmt.toUpperCase(),'ok');toast('已导出 '+fmt.toUpperCase());
 }
 document.querySelectorAll('[data-exp]').forEach(b=>b.onclick=()=>exportAs(b.dataset.exp));
 $('saveBtn').onclick=()=>exportAs(pdfB64?'pdf':'png');
-// 像素级放大: 800%-1600% 最近邻(image-rendering:pixelated),网格/吸管/放大镜
-let zoom=0,pickMode=false; // zoom=0 适应窗口
-function applyZoom(){
-  const pct=$('zoomPct'),grid=$('grid');
-  if(!zoom||!cv.width){cv.classList.remove('pix');cv.style.width='';pct.textContent='适应';grid.style.display='none';}
+
+// ---- 模仿手写字(构建32独立页面,与文字替换分开) ----
+let sampleB64="",samplePdfB64="",sampleCrop=null,samplePending=false,sampleToken="",hB64="",hImg=new Image(),hBox=null,hDrag=null,hHistory=[],hLoading=false;
+const hcv=$('hcv'),hctx=hcv.getContext('2d'),hSel=$('hSel');
+function hShow(b64){
+  hB64=b64;
+  hImg.onload=()=>{hcv.width=hImg.naturalWidth;hcv.height=hImg.naturalHeight;
+    hctx.drawImage(hImg,0,0);
+    $('hWrap').style.display='block';$('hEmpty').style.display='none';
+    $('handExport').disabled=false;hZoom.apply();hDetectLines();hDrawSel();hUpdateBoxInfo();};
+  hImg.src='data:image/png;base64,'+b64;
+}
+function hPos(e){const r=hcv.getBoundingClientRect();
+  return{x:(e.clientX-r.left)*hcv.width/r.width,y:(e.clientY-r.top)*hcv.height/r.height};}
+function hDrawSel(){
+  if(!hBox||!hcv.width){hSel.style.display='none';return;}
+  const r=hcv.getBoundingClientRect();hSel.style.display='block';
+  hSel.style.left=hBox.x*r.width/hcv.width+'px';hSel.style.top=hBox.y*r.height/hcv.height+'px';
+  hSel.style.width=hBox.w*r.width/hcv.width+'px';hSel.style.height=hBox.h*r.height/hcv.height+'px';
+}
+
+// 横线/方格自动贴平: 从画布像素投影检测长直线(横线行/方格列),
+// 拖框时框边磁吸到最近的线,框高/宽自然成整行/整格;手动方向键逐像素微调。
+let hLines={rows:[],cols:[]};
+function hDetectLines(){
+  hLines={rows:[],cols:[]};
+  if(!hcv.width)return;
+  let d;try{d=hctx.getImageData(0,0,hcv.width,hcv.height).data;}catch(e){return;}
+  const W=hcv.width,H=hcv.height,step=2;
+  const rowHit=new Float32Array(H),colHit=new Float32Array(W);
+  // 线像素: 蓝灰横线(B明显大于R)或中灰长线;手写墨迹覆盖率低,靠长线覆盖率区分
+  for(let y=0;y<H;y++)for(let x=0;x<W;x+=step){
+    const i=(y*W+x)*4,r=d[i],g=d[i+1],b=d[i+2];
+    const lum=0.299*r+0.587*g+0.114*b;
+    if((b-r>14&&lum<242)||(lum>95&&lum<218&&Math.abs(r-b)<20)){rowHit[y]++;colHit[x]++;}
+  }
+  const cluster=(hit,total)=>{
+    const out=[];let start=-1,sum=0,wsum=0;
+    for(let i=0;i<=hit.length;i++){
+      const on=i<hit.length&&hit[i]/(total/step)>0.42;
+      if(on){if(start<0){start=i;sum=0;wsum=0;}sum+=i*hit[i];wsum+=hit[i];}
+      else if(start>=0){out.push(Math.round(sum/wsum));start=-1;}
+    }
+    return out.filter((v,i)=>i===0||v-out[i-1]>=12);
+  };
+  hLines.rows=cluster(rowHit,W);
+  hLines.cols=cluster(colHit,H);
+}
+function snapVal(v,lines,thresh){
+  let best=null,bd=thresh;
+  for(const L of lines){const dd=Math.abs(L-v);if(dd<=bd){bd=dd;best=L;}}
+  return best;
+}
+function hSnapBox(){
+  if(!hBox||!$('snapOn').checked)return false;
+  const t=snapVal(hBox.y,hLines.rows,26),b=snapVal(hBox.y+hBox.h,hLines.rows,26);
+  const l=snapVal(hBox.x,hLines.cols,26),r=snapVal(hBox.x+hBox.w,hLines.cols,26);
+  let snapped=false;
+  if(t!==null&&b!==null&&b-t>=20){hBox.y=t;hBox.h=b-t;snapped=true;}
+  else if(t!==null){hBox.h+=hBox.y-t;hBox.y=t;snapped=true;}
+  else if(b!==null){hBox.h=b-hBox.y;snapped=true;}
+  if(l!==null&&r!==null&&r-l>=20){hBox.x=l;hBox.w=r-l;snapped=true;}
+  else if(l!==null){hBox.w+=hBox.x-l;hBox.x=l;snapped=true;}
+  else if(r!==null){hBox.w=r-hBox.x;snapped=true;}
+  if(snapped)hDrawSel();
+  return snapped;
+}
+function hUpdateBoxInfo(){
+  const el=$('hBoxInfo');if(!el)return;
+  if(!hBox){el.textContent='未框选';return;}
+  const onLine=(v,lines)=>lines.some(L=>Math.abs(L-v)<=1);
+  const tags=[];
+  if(onLine(hBox.y,hLines.rows)&&onLine(hBox.y+hBox.h,hLines.rows))tags.push('已贴横线');
+  if(onLine(hBox.x,hLines.cols)&&onLine(hBox.x+hBox.w,hLines.cols))tags.push('已贴方格');
+  el.textContent='框 x='+Math.round(hBox.x)+' y='+Math.round(hBox.y)+' 宽 '+Math.round(hBox.w)+' 高 '+Math.round(hBox.h)+(tags.length?' · '+tags.join(' · '):'');
+}
+function hNudge(dx,dy,resize){
+  if(!hBox){toast('先拖框选好位置，再微调',true);return;}
+  if(resize){hBox.w=Math.max(10,hBox.w+dx);hBox.h=Math.max(10,hBox.h+dy);}
   else{
-    cv.classList.toggle('pix',zoom>=2);
-    cv.style.width=(cv.width*zoom)+'px';
-    pct.textContent=Math.round(zoom*100)+'%';
-    const showGrid=zoom>=4&&$('gridOn').checked;
+    hBox.x=Math.min(Math.max(0,hBox.x+dx),Math.max(0,hcv.width-hBox.w));
+    hBox.y=Math.min(Math.max(0,hBox.y+dy),Math.max(0,hcv.height-hBox.h));
+  }
+  hDrawSel();hUpdateBoxInfo();
+}
+document.querySelectorAll('[data-nudge]').forEach(btn=>btn.onclick=e=>{
+  const[dx,dy]=btn.dataset.nudge.split(',').map(Number);
+  const k=e.shiftKey?10:1;hNudge(dx*k,dy*k,e.altKey);});
+$('hSnapNow').onclick=()=>{if(!hBox){toast('先拖框选好位置',true);return;}
+  const was=$('snapOn').checked;$('snapOn').checked=true;
+  toast(hSnapBox()?'已贴到横线/方格':'附近没有横线/方格可贴',false);
+  $('snapOn').checked=was;hUpdateBoxInfo();};
+window.addEventListener('keydown',e=>{
+  if(!$('hand').classList.contains('on')||!hBox)return;
+  const t=e.target.tagName;if(t==='INPUT'||t==='TEXTAREA'||t==='SELECT')return;
+  const m={ArrowLeft:[-1,0],ArrowRight:[1,0],ArrowUp:[0,-1],ArrowDown:[0,1]}[e.key];
+  if(!m)return;e.preventDefault();
+  const k=e.shiftKey?10:1;hNudge(m[0]*k,m[1]*k,e.altKey);
+});
+hcv.onmousedown=e=>{if(e.button===0&&!spaceDown)hDrag=hPos(e);};
+hcv.onmousemove=e=>{if(!hDrag)return;const q=hPos(e);
+  hBox={x:Math.min(hDrag.x,q.x),y:Math.min(hDrag.y,q.y),w:Math.abs(q.x-hDrag.x),h:Math.abs(q.y-hDrag.y)};
+  if(!e.altKey)hSnapBox();
+  hDrawSel();hUpdateBoxInfo();};
+window.addEventListener('mouseup',e=>{if(hDrag&&hBox){if(!e.altKey)hSnapBox();hUpdateBoxInfo();}hDrag=null;});
+window.addEventListener('resize',hDrawSel);
+async function loadPaper(kind){
+  hLoading=true;busy(true);
+  try{const d=await api('/api/paper',{kind:kind},30000);
+    if(d.error){toast(d.error,true);return;}
+    hHistory=[];$('handUndo').disabled=true;hBox=null;hSel.style.display='none';
+    hShow(d.image);msg('纸张模板已打开，拖框选要写字的位置');}
+  catch(e){toast(e.message,true);}
+  finally{busy(false);hLoading=false;}
+}
+document.querySelectorAll('[data-paper]').forEach(b=>b.onclick=()=>loadPaper(b.dataset.paper));
+async function openHandFile(f){
+  if(!f)return;go('hand');
+  if(/\.pdf$/i.test(f.name)){
+    const r=new FileReader();
+    r.onload=async()=>{busy(true);
+      try{const d=await api('/api/pdf-page',{pdf:r.result.split(',')[1],page:0,dpi:200},60000);
+        if(d.error){toast(d.error,true);return;}
+        hHistory=[];$('handUndo').disabled=true;hBox=null;hSel.style.display='none';
+        hShow(d.image);msg('PDF 模板已打开（第1页），拖框选要写字的位置');}
+      catch(e){toast(e.message,true);}
+      finally{busy(false);}};
+    r.readAsDataURL(f);return;
+  }
+  const r=new FileReader();
+  r.onload=()=>{const im=new Image();
+    im.onload=()=>{const sc=Math.min(1,2400/Math.max(im.naturalWidth,im.naturalHeight));
+      const c=document.createElement('canvas');c.width=Math.round(im.naturalWidth*sc);c.height=Math.round(im.naturalHeight*sc);
+      c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+      hHistory=[];$('handUndo').disabled=true;hBox=null;hSel.style.display='none';
+      hShow(canvasBlank(c)?r.result.split(',')[1]:c.toDataURL('image/png').split(',')[1]);msg('模板图已打开，拖框选要写字的位置');};
+    im.onerror=()=>toast('模板图片解码失败',true);
+    im.src=r.result;};
+  r.readAsDataURL(f);
+}
+$('tplImport').onclick=()=>$('tplFile').click();
+$('tplFile').onchange=e=>{openHandFile(e.target.files[0]);e.target.value='';};
+$('sampleImport').onclick=()=>$('sampleFile').click();
+$('sampleFile').onchange=e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  const r=new FileReader();
+  r.onload=async()=>{
+    const isPdf=/\.pdf$/i.test(f.name);
+    sampleB64=isPdf?"":r.result.split(',')[1];
+    samplePdfB64=isPdf?r.result.split(',')[1]:"";
+    sampleCrop=null;samplePending=true;sampleToken="";
+    // 先预览样本,用户框选确认都是自己写的才学习,防学到印刷字/别人字
+    if(isPdf){
+      busy(true);
+      try{const d=await api('/api/pdf-page',{pdf:samplePdfB64,page:0,dpi:150},45000);
+        if(d.error){toast(d.error,true);return;}
+        sampleB64=d.image; // 确认框选按第1页裁剪学习
+        hShow(d.image);}
+      catch(e){toast(e.message,true);return;}
+      finally{busy(false);}
+    }else{
+      const im=new Image();
+      im.onload=()=>{const sc=Math.min(1,1800/Math.max(im.naturalWidth,im.naturalHeight));
+        const c=document.createElement('canvas');c.width=Math.round(im.naturalWidth*sc);c.height=Math.round(im.naturalHeight*sc);
+        c.getContext('2d').drawImage(im,0,0,c.width,c.height);
+        sampleB64=canvasBlank(c)?r.result.split(',')[1]:c.toDataURL('image/png').split(',')[1];hShow(sampleB64);};
+      im.onerror=()=>{samplePending=false;toast('样本图片解码失败，换个格式试试',true);msg('样本图片解码失败','err');};
+      im.src=r.result;
+    }
+    hBox=null;hSel.style.display='none';
+    $('sampleConfirm').style.display='block';
+    $('sampleInfo').innerHTML='样本已导入，<b>还没学习</b>。在图上拖框选出你自己写的部分（避开印刷字、横线外的杂物），确认后点下面按钮才开始学。';
+    msg('框选你自己写的部分，再确认学习');
+    toast('框选确认后才学习');
+  };
+  r.readAsDataURL(f);
+};
+$('sampleConfirm').onclick=async()=>{
+  if(!samplePending)return;
+  if(!hBox||hBox.w<40||hBox.h<30){toast('先拖框选出你自己写的部分',true);return;}
+  sampleCrop={x:Math.round(hBox.x),y:Math.round(hBox.y),w:Math.round(hBox.w),h:Math.round(hBox.h)};
+  // 只传框选区: 整页 PDF/大照片全量上传+解码是学习慢的主因之一
+  let cropB64=sampleB64,cropCoords={crop_x:0,crop_y:0,crop_w:0,crop_h:0};
+  try{const c=document.createElement('canvas');c.width=sampleCrop.w;c.height=sampleCrop.h;
+    c.getContext('2d').drawImage(hImg,sampleCrop.x,sampleCrop.y,sampleCrop.w,sampleCrop.h,0,0,sampleCrop.w,sampleCrop.h);
+    if(canvasBlank(c))throw new Error('canvas blank');
+    cropB64=c.toDataURL('image/png').split(',')[1];}
+  catch(e){cropCoords={crop_x:sampleCrop.x,crop_y:sampleCrop.y,crop_w:sampleCrop.w,crop_h:sampleCrop.h};}
+  const btn=$('sampleConfirm');btn.disabled=true;busy(true);
+  const stop=elapsedTimer(btn,'学习');
+  $('sampleInfo').innerHTML='学习中：提取墨色和字形，识别样本文字（最多认 8 行，超时自动停，不会无限等）…';
+  try{const d=await api('/api/hand-sample',{image:cropB64,sample_pdf:"",sample_text:$('sampleText').value,sample_tier:$('sampleTier').value,
+      ...cropCoords,
+      pen:$('handPen').value,save_profile:$('libProfile').value},60000);
+    if(d.error){toast(d.error,true);return;}
+    samplePending=false;btn.style.display='none';
+    sampleB64=cropB64;sampleCrop=null;sampleToken=d.token||"";
+    const styleName={maoken:'猫啃硬笔楷书',lxgw:'霞鹜文楷',mashan:'马善政',zhimang:'志莽行',longcang:'龙藏',liujian:'柳建毛草',xiaowei:'站酷小薇',kai:'楷体'}[d.style]||d.style;
+    const gapWord=d.spacing<0.95?'偏紧':(d.spacing>1.15?'偏松':'正常');
+    $('sampleInfo').innerHTML='<b>学好了：学到 '+d.body_lines+' 行、约 '+d.est_chars+' 个字，字号约 '+d.char_h+'px'
+      +(d.line_pitch>0?'，行距约 '+d.line_pitch+'px':'（单行样本，行距按默认）')
+      +'，字距'+gapWord+'</b>（用时 '+(d.elapsed_ms/1000).toFixed(1)+' 秒'
+      +(Math.abs(d.deskew)>=3?'，斜拍已自动旋正 '+Math.abs(d.deskew)+'°':'')+'）<br>'
+      +'墨色 <span class="sw" style="background:'+d.ink+'"></span>'+d.ink
+      +' · 大小波动 '+Math.round(d.size_cv*100)+'% · 可复用原字形 '+d.glyphs+' 个'
+      +' · 新字按「'+styleName+'」的样子写'
+      +(d.other_lines>0?'<br>框里还有另一档字 '+d.other_lines+' 行（约 '+d.other_h+'px），已按上面这档学，没混在一起。想学另一档：高级设置里选「学大字档/学小字档」再学一次。':'')
+      +(d.glyphs===0?'<br><b>没提取到原字形</b>（行草粘连或识别对不上）：大小/行距/墨色已学到；在高级设置里填样本里写的字再学一次，原字形对位会准很多。':'')
+      +(d.bands>d.ocr_bands&&d.ocr_bands>0?'<br>样本行数多，只识别了前 '+d.ocr_bands+' 行提取字形，其余行学了大小和风格。':'')
+      +(d.recognized?'<br>识别到：'+esc(d.recognized).split('\n').join(' / '):'');
+    hBox=null;hSel.style.display='none';
+    msg('已学会。续写：直接在这页空白处拖框选位置，输入文字写下去；或选纸张模板另写','ok');
+    toast('已学会，框选空白处续写');refreshLib();
+  }catch(e){toast(e.message,true);
+    $('sampleInfo').innerHTML='学习没完成：'+e.message+'。框小一点（只框几行字）再点开始学习。';}
+  finally{stop();busy(false);btn.disabled=false;btn.textContent='框选的都是我写的，开始学习';}
+};
+// 基线漂移默认关: 勾选才启用滑杆,书写时未勾选传 drift=0
+async function libApi(action,extra){
+  return api('/api/glyph-lib',Object.assign({action:action,
+    profile:$('libProfile').value},extra||{}),10000);}
+async function refreshLib(){
+  try{const d=await api('/api/glyph-lib',{action:'stats'},8000);
+    const sel=$('libProfile');sel.innerHTML='';
+    for(const pr of d.profiles){const o=document.createElement('option');
+      o.value=pr.name;o.textContent=pr.name+'（'+pr.count+'字）';sel.appendChild(o);}
+    sel.value=d.active;
+    $('libInfo').textContent='当前库「'+d.active+'」已存 '+d.count+' 个字（本地保存）';
+  }catch(e){$('libInfo').textContent='字形库读取失败';}}
+$('libProfile').onchange=async()=>{await libApi('switch');refreshLib();
+  toast('已切换到字形库「'+$('libProfile').value+'」');};
+$('libNew').onclick=async()=>{const n=prompt('新配置文件叫什么名字？（如：我自己、家人）');
+  if(!n)return;await api('/api/glyph-lib',{action:'create',profile:n},8000);
+  refreshLib();toast('已新建并切换到「'+n+'」');};
+$('libRename').onclick=async()=>{const n=prompt('改成什么名字？',$('libProfile').value);
+  if(!n)return;await libApi('rename',{new_name:n});refreshLib();toast('已改名');};
+$('libDelete').onclick=async()=>{if($('libProfile').value==='默认'){
+    toast('默认库不能删，可清空',true);return;}
+  if(!confirm('删掉字形库「'+$('libProfile').value+'」？里面的字形一起删。'))return;
+  await libApi('delete');refreshLib();toast('已删除');};
+$('libExport').onclick=async()=>{const d=await libApi('export');
+  if(!d.data){toast('这个库还是空的',true);return;}
+  download('data:text/plain;base64,'+d.data,'字形库-'+$('libProfile').value+'.tsv');
+  toast('已导出字形库');};
+$('libImport').onclick=()=>$('libFile').click();
+$('libFile').onchange=e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+  const r=new FileReader();r.onload=async()=>{
+    await libApi('import',{data:r.result.split(',')[1]});
+    refreshLib();toast('已导入到当前库');};r.readAsDataURL(f);};
+$('libClear').onclick=async()=>{if(!confirm('清空当前字形库？'))return;
+  try{await libApi('clear');toast('当前库已清空');refreshLib();}
+  catch(e){toast('清空失败，再试一次',true);}};
+refreshLib();
+$('driftOn').onchange=e=>{$('driftAmt').disabled=!e.target.checked;};
+$('inkAuto').onchange=e=>{$('inkColor').disabled=e.target.checked;};
+$('driftAmt').oninput=e=>{$('driftVal').textContent=e.target.value+'%';};
+$('handWrite').onclick=async()=>{
+  if(samplePending){toast('先框选确认样本都是你写的，点开始学习',true);return;}
+  if(!hB64){toast('先选纸张模板或导入模板图',true);return;}
+  if(!hBox||hBox.w<20||hBox.h<20){toast('先拖框选好要写字的位置',true);return;}
+  const text=$('handText').value.trim();
+  if(!text){toast('先输入要写的内容',true);return;}
+  const btn=$('handWrite');btn.disabled=true;busy(true);const stopW=elapsedTimer(btn,'书写');
+  try{
+    const d=await api('/api/handwrite',{image:hB64,x:Math.round(hBox.x),y:Math.round(hBox.y),
+      w:Math.round(hBox.w),h:Math.round(hBox.h),text:text,style:$('handStyle').value,sample:sampleToken?'':sampleB64,sample_token:sampleToken,sample_pdf:'',sample_text:$('sampleText').value,sample_tier:$('sampleTier').value,crop_x:0,crop_y:0,crop_w:0,crop_h:0,pen:$('handPen').value,ink_color:$('inkAuto').checked?'':$('inkColor').value,use_profile:$('libProfile').value,drift:$('driftOn').checked?$('driftAmt').value/100:0,snap:$('snapOn').checked?1:0},60000);
+    if(d.error){msg(d.error,'err');toast(d.error,true);return;}
+    hHistory.push(hB64);$('handUndo').disabled=false;
+    hShow(d.image);
+    msg('写好了：共 '+d.total+' 字，字号约 '+Math.round(d.size_px*0.92)+'px、行距约 '+Math.round(d.pitch_px)+'px'+(d.reused?'，其中 '+d.reused+' 字用了你的原字形':''),'ok');
+    toast('手写字已写入框选区');
+  }catch(e){msg(e.message,'err');toast(e.message,true);}
+  finally{stopW();busy(false);btn.disabled=false;btn.textContent='写到框选区';}
+};
+$('handUndo').onclick=()=>{if(hHistory.length){hShow(hHistory.pop());
+  $('handUndo').disabled=!hHistory.length;msg('已撤销');}};
+$('handExport').onclick=()=>{if(hB64){download('data:image/png;base64,'+hB64,'手写字.png');
+  msg('已导出 PNG','ok');toast('已导出 PNG');}};
+// 构建32无极丝滑缩放: Ctrl+滚轮改目标倍率,rAF逐帧对数插值逼近,
+// 鼠标锚点逐帧校正;普通滚轮仍滚动页面。编辑/手写两页共用。
+let zoom=0;
+function makeZoomer(stage,cvEl,onChange){
+  let z=0,target=0,raf=0,anchor=null;
+  const fit=()=>cvEl.width?Math.min(1,(stage.clientWidth-48)/cvEl.width,(stage.clientHeight-48)/cvEl.height):1;
+  const cur=()=>z||fit();
+  function apply(){
+    if(!z||!cvEl.width){cvEl.classList.remove('pix');cvEl.style.width='';cvEl.style.maxWidth='';}
+    else{cvEl.classList.toggle('pix',z>=2);cvEl.style.maxWidth='none';cvEl.style.width=(cvEl.width*z)+'px';}
+    if(onChange)onChange(z);
+  }
+  function frame(){
+    raf=0;
+    if(!target){z=0;apply();return;}
+    if(!z)z=fit();
+    const diff=Math.log(target)-Math.log(z);
+    z=Math.abs(diff)<0.002?target:Math.exp(Math.log(z)+diff*0.38);
+    apply();
+    if(anchor){
+      const r=cvEl.getBoundingClientRect();
+      stage.scrollLeft+=(r.left+anchor.ix*z)-anchor.cx;
+      stage.scrollTop+=(r.top+anchor.iy*z)-anchor.cy;
+    }
+    if(z!==target)raf=requestAnimationFrame(frame);
+  }
+  function kick(){if(!raf)raf=requestAnimationFrame(frame);}
+  stage.addEventListener('wheel',e=>{
+    if(!(e.ctrlKey||e.metaKey)||!cvEl.width)return; // 普通滚轮=滚动
+    e.preventDefault();
+    if(!target)target=cur();
+    const r=cvEl.getBoundingClientRect(),old=cur();
+    anchor={ix:(e.clientX-r.left)/old,iy:(e.clientY-r.top)/old,cx:e.clientX,cy:e.clientY};
+    target=Math.min(16,Math.max(0.05,target*Math.exp(-e.deltaY*(e.deltaMode?0.05:0.0022))));
+    kick();
+  },{passive:false});
+  return{
+    get zoom(){return z;},cur,apply,
+    set(v){target=v===0?0:Math.min(16,Math.max(0.05,v));anchor=null;
+      if(!target){z=0;apply();}else kick();},
+  };
+}
+const zoomer=makeZoomer($('stage'),cv,z=>{
+  zoom=z;
+  const pct=$('zoomPct'),grid=$('grid');
+  if(!z||!cv.width){pct.textContent='适应';grid.style.display='none';}
+  else{
+    pct.textContent=Math.round(z*100)+'%';
+    const showGrid=z>=4&&$('gridOn').checked;
     grid.style.display=showGrid?'block':'none';
     if(showGrid){grid.style.background=
-      'repeating-linear-gradient(0deg,rgba(37,99,235,.5) 0 1px,transparent 1px '+zoom+'px),'
-      +'repeating-linear-gradient(90deg,rgba(37,99,235,.5) 0 1px,transparent 1px '+zoom+'px)';}
+      'repeating-linear-gradient(0deg,rgba(194,65,12,.45) 0 1px,transparent 1px '+z+'px),'
+      +'repeating-linear-gradient(90deg,rgba(194,65,12,.45) 0 1px,transparent 1px '+z+'px)';}
   }
   drawSel();
-}
-function setZoom(z){zoom=z===0?0:Math.min(16,Math.max(0.1,z));applyZoom();}
-$('zoomIn').onclick=()=>setZoom(zoom?zoom*1.5:1.5);
-$('zoomOut').onclick=()=>setZoom(zoom?zoom/1.5:0);
+});
+const hZoom=makeZoomer($('hStage'),hcv,z=>{$('hZoomPct').textContent=z?Math.round(z*100)+'%':'适应';hDrawSel();});
+$('hZoomIn').onclick=()=>hZoom.set(hZoom.cur()*1.4);
+$('hZoomOut').onclick=()=>hZoom.set(hZoom.cur()/1.4);
+$('hZoomFit').onclick=()=>hZoom.set(0);
+function applyZoom(){zoomer.apply();}
+function curScale(){return zoomer.cur();}
+function setZoom(z){zoomer.set(z);}
+$('zoomIn').onclick=()=>setZoom(curScale()*1.4);
+$('zoomOut').onclick=()=>setZoom(curScale()/1.4);
 $('zoomFit').onclick=()=>setZoom(0);
 $('zoom800').onclick=()=>setZoom(8);
 $('zoom1600').onclick=()=>setZoom(16);
 $('gridOn').onchange=applyZoom;
-$('pickBtn').onclick=()=>{pickMode=!pickMode;$('pickBtn').textContent=pickMode?'吸管取色中（点击复制色号）':'吸管取色';
-  cv.style.cursor=pickMode?'copy':'crosshair';};
-function rgbToHsv(r,g,b){r/=255;g/=255;b/=255;const mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;
-  let h=0;if(d){if(mx===r)h=((g-b)/d)%6;else if(mx===g)h=(b-r)/d+2;else h=(r-g)/d+4;h*=60;if(h<0)h+=360;}
-  return[Math.round(h),Math.round(mx?d/mx*100:0),Math.round(mx*100)];}
-cv.addEventListener('mousemove',e=>{
-  if(!cv.width)return;const p=pos(e),x=Math.floor(p.x),y=Math.floor(p.y);
-  if(x<0||y<0||x>=cv.width||y>=cv.height)return;
-  const d=ctx.getImageData(x,y,1,1).data;
-  const hex='#'+[d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();
-  const hsv=rgbToHsv(d[0],d[1],d[2]);
-  $('pixInfo').innerHTML='<span class="sw" style="background:'+hex+'"></span>'+hex
-    +' · RGB('+d[0]+','+d[1]+','+d[2]+') · HSV('+hsv[0]+'°,'+hsv[1]+'%,'+hsv[2]+'%)'
-    +'<br>像素坐标 ('+x+', '+y+')'+(zoom?' · '+Math.round(zoom*100)+'%':'');
-  const mag=$('mag').getContext('2d');mag.imageSmoothingEnabled=false;
-  mag.clearRect(0,0,15,15);const sx=Math.max(0,Math.min(cv.width-15,x-7)),sy=Math.max(0,Math.min(cv.height-15,y-7));mag.drawImage(cv,sx,sy,15,15,0,0,15,15);
-  mag.strokeStyle='#2563eb';mag.strokeRect(7.5,7.5,1,1);
-});
-cv.addEventListener('click',e=>{
-  if(!pickMode||!cv.width)return;const p=pos(e);
-  const d=ctx.getImageData(Math.floor(p.x),Math.floor(p.y),1,1).data;
-  const hex='#'+[d[0],d[1],d[2]].map(v=>v.toString(16).padStart(2,'0')).join('').toUpperCase();
-  if(navigator.clipboard)navigator.clipboard.writeText(hex);
-  toast('色号 '+hex+' 已复制');
-});
-$('stage').addEventListener('wheel',e=>{
-  if(!(e.ctrlKey||e.metaKey))return;e.preventDefault();
-  setZoom((zoom||1)*(e.deltaY<0?1.25:0.8));
-},{passive:false});
+// 拖拽平移: 空格+左键 / 中键 / 右键拖动;左键单独拖仍是框选
+let pan=null,spaceDown=false;
+window.addEventListener('keydown',e=>{
+  if(e.code==='Space'&&!/INPUT|TEXTAREA|SELECT|BUTTON|A/.test(document.activeElement.tagName)){
+    e.preventDefault();spaceDown=true;$('stage').classList.add('spacepan');$('hStage').classList.add('spacepan');}});
+window.addEventListener('keyup',e=>{
+  if(e.code==='Space'){spaceDown=false;$('stage').classList.remove('spacepan');$('hStage').classList.remove('spacepan');}});
+for(const st of[$('stage'),$('hStage')]){
+  st.addEventListener('mousedown',e=>{
+    if(spaceDown&&e.button===0||e.button===1||e.button===2){
+      e.preventDefault();drag=null;hDrag=null;
+      pan={el:st,x:e.clientX,y:e.clientY,sl:st.scrollLeft,st:st.scrollTop};
+      st.classList.add('panning');}});
+  st.addEventListener('contextmenu',e=>e.preventDefault());
+}
+window.addEventListener('mousemove',e=>{
+  if(!pan)return;
+  pan.el.scrollLeft=pan.sl-(e.clientX-pan.x);pan.el.scrollTop=pan.st-(e.clientY-pan.y);});
+window.addEventListener('mouseup',()=>{if(pan)pan.el.classList.remove('panning');pan=null;});
 window.addEventListener('keydown',e=>{
   if(!(e.ctrlKey||e.metaKey))return;
   const k=e.key.toLowerCase();
   if(k==='o'){e.preventDefault();$('file').click();}
   else if(k==='s'){e.preventDefault();exportAs(pdfB64?'pdf':'png');}
-  else if(k==='z'&&!$('undo').disabled){e.preventDefault();$('undo').click();}
+  else if(k==='z'){e.preventDefault();if($('hand').classList.contains('on')){if(!$('handUndo').disabled)$('handUndo').click();}else if(!$('undo').disabled)$('undo').click();}
   else if(k==='b'){e.preventDefault();document.body.classList.toggle('sb-off');}
-  else if(k==='+'||k==='='){e.preventDefault();setZoom(zoom?zoom*1.5:1.5);}
-  else if(k==='-'){e.preventDefault();setZoom(zoom?zoom/1.5:0);}
-  else if(k==='0'){e.preventDefault();setZoom(0);}
+  else if(k==='+'||k==='='){e.preventDefault();if($('hand').classList.contains('on'))hZoom.set(hZoom.cur()*1.4);else setZoom(curScale()*1.4);}
+  else if(k==='-'){e.preventDefault();if($('hand').classList.contains('on'))hZoom.set(hZoom.cur()/1.4);else setZoom(curScale()/1.4);}
+  else if(k==='0'){e.preventDefault();if($('hand').classList.contains('on'))hZoom.set(0);else setZoom(0);}
 });
 // 加速检测: WebGPU > WebGL 渲染器 > CPU 回退, 不报错
-let qualityMode='auto';try{qualityMode=localStorage.getItem('scantext.quality')||'auto';}catch(e){}
+let qualityMode='auto';try{qualityMode=localStorage.getItem('scantext.quality')||'auto';}catch(e){}if(!['auto','fluid','balanced','extreme'].includes(qualityMode))qualityMode='auto';
 let effectiveQuality='balanced';
 const QPARAM={fluid:{label:'流畅',max:12000000,desc:'样本3/重试1/超采样2x/并行1'},balanced:{label:'均衡',max:24000000,desc:'样本5/重试3/超采样3x/并行2'},extreme:{label:'极致',max:48000000,desc:'样本6/重试5/超采样4x/并行4'}};
 document.querySelectorAll('input[name=quality]').forEach(r=>{r.checked=r.value===qualityMode;
   r.onchange=()=>{qualityMode=r.value;try{localStorage.setItem('scantext.quality',qualityMode);}catch(e){}tierCheck(window.__gpuName||'');toast('质量档：'+({auto:'自动',fluid:'流畅',balanced:'均衡',extreme:'极致'})[qualityMode]);};});
-let accelMode='auto';try{accelMode=localStorage.getItem('scantext.accel')||'auto';}catch(e){}
+let accelMode='auto';try{accelMode=localStorage.getItem('scantext.accel')||'auto';}catch(e){}if(!['auto','gpu','cpu'].includes(accelMode))accelMode='auto';
 document.querySelectorAll('input[name=accel]').forEach(r=>{r.checked=r.value===accelMode;
   r.onchange=()=>{accelMode=r.value;try{localStorage.setItem('scantext.accel',accelMode);}catch(e){}detectAccel();toast('加速方式：'+({auto:'自动',gpu:'GPU 优先',cpu:'仅 CPU'})[accelMode]);};});
 function tierCheck(gpuName){
@@ -537,7 +1099,7 @@ function tierCheck(gpuName){
   let tier,tierLabel;
   // 最低门槛: 内存4GB; GPU加速档另需显存2GB+(浏览器读不到显存容量,仅提示核对)
   if((mem!==0&&mem<4)||(cores!==0&&cores<2)){tier='low';tierLabel='低于门槛（内存需 4GB）· 已降级提示';}
-  else if(gpuName){tier='gpu';tierLabel='达标 · GPU 可用（MI-GAN 擦字加速需显存 2GB+）';}
+  else if(gpuName){tier='gpu';tierLabel='达标 · 显卡加速可用（需显存 2GB+）';}
   else{tier='cpu';tierLabel='达标 · CPU 模式（无独显/显存不足 2GB 时走 CPU）';}
   window.__tier=tier;
   // 自动分档: 低于门槛/低配->流畅; 高核+大内存+GPU->极致; 其余均衡
@@ -561,15 +1123,26 @@ async function detectAccel(){
     if(gl){const ext=gl.getExtension('WEBGL_debug_renderer_info');
       gpuName=ext?gl.getParameter(ext.UNMASKED_RENDERER_WEBGL):'WebGL 可用';}}catch(e){}}
   let backend='CPU',cores=navigator.hardwareConcurrency||1,note='';
-  try{const d=await api('/api/accel',{});cores=d.cores||cores;note=d.note||'';}catch(e){}
+  try{const d=await api('/api/accel',{});cores=d.cores||cores;note=d.note||'';
+    backend=d.backend||backend;}catch(e){}
   const useGpu=accelMode!=='cpu'&&(webgpu||!!gpuName);
-  window.__gpuName=gpuName;const label=accelMode==='cpu'?'CPU（手动）':(useGpu?'GPU 加速 · MI-GAN':'CPU 回退');
+  window.__gpuName=gpuName;const label=accelMode==='cpu'?'CPU（手动）':(useGpu?'显卡加速':'CPU');
   $('stAccel').textContent='加速：'+label;
   $('accelInfo').innerHTML='本机 GPU：'+(gpuName||'未检测到')+(webgpu?'（WebGPU）':'')
-    +'<br>当前执行：CPU 算法（'+cores+' 线程）'+(note?' · '+note:'')
+    +'<br>当前执行：'+backend+'（'+cores+' 线程）'+(note?' · '+note:'')
+    +(accelMode!=='cpu'&&gpuName&&/cpu/i.test(backend)?'<br>注意：检测到显卡但实际走 CPU，擦字会慢一些，功能不受影响':'')
     +'<br>模式：'+({auto:'自动',gpu:'GPU 优先',cpu:'仅 CPU'})[accelMode]+(accelMode==='gpu'&&!gpuName?'，未检测到 GPU 已自动回退 CPU':'');
 }
 detectAccel().then(()=>tierCheck(window.__gpuName||''));
+$('resetDefaults').onclick=()=>{accelMode='auto';qualityMode='auto';
+try{localStorage.setItem('scantext.accel','auto');localStorage.setItem('scantext.quality','auto');}catch(e){}
+  $('handStyle').value='auto';$('inkAuto').checked=true;$('inkColor').disabled=true;
+document.querySelectorAll('input[name=accel]').forEach(r=>r.checked=r.value==='auto');
+document.querySelectorAll('input[name=quality]').forEach(r=>r.checked=r.value==='auto');
+$('expQuality').value='original';$('gridOn').checked=true;$('snapOn').checked=true;
+$('driftOn').checked=false;$('driftAmt').value=8;$('driftAmt').disabled=true;$('driftVal').textContent='8%';
+$('handPen').value='gel';
+applyZoom();detectAccel().then(()=>tierCheck(window.__gpuName||''));toast('已恢复推荐默认');};
 $('reWelcome').onclick=()=>go('welcome');
 $('resetWelcome').onclick=()=>{try{localStorage.removeItem(WELCOME_KEY);}catch(e){}toast('下次启动将显示欢迎页');};
 if(welcomed){go('editor');}else{go('welcome');}

@@ -154,7 +154,7 @@ pub fn inpaint(img: &mut Img, hole_pts: &[(i32, i32)]) -> bool {
     if ch < 32 { ch = 32.min(img.height() as i32); }
     let hole_set: std::collections::HashSet<(i32, i32)> = hole_pts.iter().cloned().collect();
     let ok = run_once(img, &hole_set, cx0, cy0, cw, ch, &accel, passes);
-    if ok { eprintln!("[scantext] MI-GAN 擦字 backend={} quality={} crop={}x{}", last_backend(), quality, cw, ch); }
+    if ok { eprintln!("[motype] MI-GAN 擦字 backend={} quality={} crop={}x{}", last_backend(), quality, cw, ch); }
     ok
 }
 
@@ -189,7 +189,7 @@ fn run_once(img: &mut Img, hole_set: &std::collections::HashSet<(i32, i32)>,
             [data_out[i] as f32, data_out[plane + i] as f32, data_out[2 * plane + i] as f32]
         };
         // 背景融合(构建20): 模型填充与周围常有整体色偏,硬写回成矩形
-        // 色块(车牌实测)。边界色偏校正: 洞外紧邻原图均值 - 洞内边缘
+        // 色块(蓝底白字牌面实测)。边界色偏校正: 洞外紧邻原图均值 - 洞内边缘
         // 模型均值 = offset,按到洞边距离指数衰减叠加(膜校正),边缘
         // 与周围严丝合缝,洞芯保留模型纹理。
         let (mut out_vals, mut in_vals): (Vec<[f32;3]>, Vec<[f32;3]>) = (Vec::new(), Vec::new());
@@ -224,7 +224,7 @@ fn run_once(img: &mut Img, hole_set: &std::collections::HashSet<(i32, i32)>,
                 }
             }
         }
-        // 中位数抗白边/暗影污染(均值会被车牌白框拉偏,构建20实测)
+        // 中位数抗白边/暗影污染(均值会被蓝底白字牌面白框拉偏,构建20实测)
         let median = |vals: &Vec<[f32;3]>, c: usize| -> f32 {
             let mut v: Vec<f32> = vals.iter().map(|p| p[c]).collect();
             v.sort_by(|a, b| a.partial_cmp(b).unwrap());

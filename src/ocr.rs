@@ -1,4 +1,4 @@
-//! 自动 OCR 识别原文字: PP-OCRv4 mobile rec (PaddleOCR, Apache-2.0,
+//! 自动 OCR 识别原文字: PP-OCRv4 server rec大模型90MB优先/mobile回退 (PaddleOCR, Apache-2.0,
 //! 见 vendor/models/LICENSE-PPOCR.txt) 10,857,958 字节 ONNX。
 //! 框选后沿文字边缘逐像素识别: 色号差投影 alpha 分割笔画 ->
 //! 主行带 -> 列投影谷底吸附切字格 -> 逐字 + 整行多变体
@@ -21,12 +21,14 @@ pub struct OcrLine {
     pub backend: String, pub note: String,
 }
 
-static SESSION: Mutex<Option<(String, Session, Vec<char>)>> = Mutex::new(None);
-static LAST: Mutex<String> = Mutex::new(String::new());
+// 构建35双会话缓存: 快路mobile小模型与全量server大模型各缓存
+// 一份。旧单槽缓存两种会话来回切换每次都重建(90MB大模型建
+// 会话数秒),框选识别反复等加载。按accel键缓存,上限4份防涨。
+static SESSIONS: Mutex<Vec<(String, Session, Vec<char>, String)>> = Mutex::new(Vec::new());
 
 fn search_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Ok(d) = std::env::var("SCANTEXT_MODEL_DIR") { dirs.push(PathBuf::from(d)); }
+    if let Ok(d) = std::env::var("MOTYPE_MODEL_DIR").or_else(|_| std::env::var("SCANTEXT_MODEL_DIR")) { dirs.push(PathBuf::from(d)); }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(p) = exe.parent() {
             dirs.push(p.to_path_buf()); dirs.push(p.join("models"));
@@ -43,11 +45,26 @@ fn search_dirs() -> Vec<PathBuf> {
 fn find_file(name: &str) -> Option<PathBuf> {
     search_dirs().into_iter().map(|d| d.join(name)).find(|p| p.is_file())
 }
-fn model_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("SCANTEXT_OCR_MODEL") {
-        let p = PathBuf::from(p); if p.is_file() { return Some(p); }
+fn model_candidates() -> Vec<PathBuf> { model_candidates_pref(false) }
+fn model_candidates_pref(mobile_first: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if !mobile_first {
+        for var in ["MOTYPE_OCR_MODEL", "SCANTEXT_OCR_MODEL"] {
+            if let Ok(p) = std::env::var(var) {
+                let p = PathBuf::from(p); if p.is_file() { out.push(p); }
+            }
+        }
     }
-    find_file("ppocr_rec.onnx")
+    // 实拍小字: mobile小模型实测更快且不输大模型(发光小字整行
+    // mobile置信0.79 vs server投票被切格拖偏);快路走小模型秒出,
+    // 全量投票才用server大模型。accel带:mobile后缀即小模型会话。
+    let names: [&str; 2] = if mobile_first {
+        ["ppocr_rec.onnx", "ppocr_server_rec.onnx"]
+    } else { ["ppocr_server_rec.onnx", "ppocr_rec.onnx"] };
+    for name in names {
+        if let Some(p) = find_file(name) { if !out.contains(&p) { out.push(p); } }
+    }
+    out
 }
 fn runtime_path() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("ORT_DYLIB_PATH") {
@@ -58,7 +75,19 @@ fn runtime_path() -> Option<PathBuf> {
 }
 
 fn build_session(accel: &str) -> Result<(Session, Vec<char>, &'static str), String> {
-    let model = model_path().ok_or("未找到 OCR 模型 ppocr_rec.onnx")?;
+    // 大模型建会话失败(真机 DirectML/驱动问题)自动降级小模型,不报无法识别
+    let mut last = String::new();
+    for model in model_candidates_pref(accel.ends_with(":mobile")) {
+        match build_session_model(accel, &model) {
+            Ok(v) => return Ok(v),
+            Err(e) => last = e,
+        }
+    }
+    Err(if last.is_empty() { "未找到 OCR 模型".into() }
+        else { format!("OCR 模型加载失败: {last}") })
+}
+fn build_session_model(accel: &str, model: &std::path::Path)
+    -> Result<(Session, Vec<char>, &'static str), String> {
     if std::env::var("ORT_DYLIB_PATH").is_err() {
         let rt = runtime_path().ok_or("未找到 ONNX Runtime 动态库")?;
         std::env::set_var("ORT_DYLIB_PATH", &rt);
@@ -66,13 +95,15 @@ fn build_session(accel: &str) -> Result<(Session, Vec<char>, &'static str), Stri
     let mut last_err = String::new();
     let mut try_build = |eps: Option<ort::execution_providers::ExecutionProviderDispatch>|
         -> Result<Session, String> {
-        let mut b = Session::builder().map_err(|e| e.to_string())?;
+        let mut b = Session::builder().map_err(|e| e.to_string())?
+            .with_intra_threads(std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(4))
+            .map_err(|e| e.to_string())?;
         if let Some(ep) = eps {
             b = b.with_execution_providers([ep]).map_err(|e| e.to_string())?;
         }
-        b.commit_from_file(&model).map_err(|e| e.to_string())
+        b.commit_from_file(model).map_err(|e| e.to_string())
     };
-    let (session, backend) = if accel != "cpu" {
+    let (session, backend) = if !accel.starts_with("cpu") {
         match try_build(Some(DirectMLExecutionProvider::default().build().error_on_failure())) {
             Ok(s) => (s, "directml"),
             Err(e) => { last_err = e;
@@ -84,9 +115,10 @@ fn build_session(accel: &str) -> Result<(Session, Vec<char>, &'static str), Stri
     } else { (try_build(None)?, "cpu-model") };
     let _ = last_err;
     // 字典内嵌模型 metadata character(每行一字,首行空=CTC blank 占位)
+    // server大模型无metadata字典,回退内置ppocr_keys_v1(6623字)
     let dict_str = session.metadata().ok()
         .and_then(|m| m.custom("character").ok().flatten())
-        .ok_or("OCR 模型字典缺失")?;
+        .unwrap_or_else(|| include_str!("../vendor/models/ppocr_keys_v1.txt").to_string());
     let mut dict: Vec<char> = vec![' '];
     for line in dict_str.lines() {
         let mut it = line.chars();
@@ -98,19 +130,24 @@ fn build_session(accel: &str) -> Result<(Session, Vec<char>, &'static str), Stri
 
 fn with_session<R>(accel: &str, f: impl FnOnce(&mut Session, &[char]) -> Result<R, String>)
     -> Result<(R, String), String> {
-    let mut guard = SESSION.lock().map_err(|_| "OCR session 锁失败".to_string())?;
-    let need = match &*guard { Some((a, _, _)) => a != accel, None => true };
-    if need {
+    let mut guard = SESSIONS.lock().map_err(|_| "OCR session 锁失败".to_string())?;
+    if !guard.iter().any(|(a, _, _, _)| a == accel) {
+        let t0 = std::time::Instant::now();
         let (s, dict, backend) = build_session(accel)?;
-        *guard = Some((accel.to_string(), s, dict));
-        if let Ok(mut l) = LAST.lock() { *l = backend.to_string(); }
+        if std::env::var("SCANTEXT_DEBUG").is_ok() {
+            eprintln!("[ocr-session] build {accel} {}ms", t0.elapsed().as_millis());
+        }
+        if guard.len() >= 4 { guard.remove(0); }
+        guard.push((accel.to_string(), s, dict, backend.to_string()));
     }
-    let backend = LAST.lock().map(|s| s.clone()).unwrap_or_default();
-    let (_, session, dict) = guard.as_mut().unwrap();
+    let (_, session, dict, backend) =
+        guard.iter_mut().find(|(a, _, _, _)| a == accel).unwrap();
+    let backend = backend.clone();
     Ok((f(session, dict)?, backend))
 }
 
 /// 一张待识别裁剪图: RGB 像素 (w,h)
+#[derive(Clone)]
 struct Crop { w: usize, h: usize, rgb: Vec<[u8; 3]> }
 
 /// 批量识别: 高度归一 48,宽度按比例(上限 960),右填充零,
@@ -118,19 +155,64 @@ struct Crop { w: usize, h: usize, rgb: Vec<[u8; 3]> }
 fn recognize_batch(accel: &str, crops: &[Crop]) -> Result<(Vec<(String, f32)>, String), String> {
     recognize_batch_cs(accel, crops, None)
 }
-/// charset 约束 CTC 解码: 车牌等已知字符集场景逐像素分割后限制候选,
+/// charset 约束 CTC 解码: 蓝底白字牌面等已知字符集场景逐像素分割后限制候选,
 /// 避免把 浙 误成符号/把 J 误成汉字(领域先验,非硬编码答案)
 fn recognize_batch_cs(accel: &str, crops: &[Crop], charset: Option<&str>)
     -> Result<(Vec<(String, f32)>, String), String> {
     if crops.is_empty() { return Ok((Vec::new(), String::new())); }
+    // 构建35变体去重: 多阈值/形态学/拉伸变体在小字上常生成
+    // 逐像素完全相同的裁剪图,重复推理纯浪费时间(实拍整行
+    // 全量投票20秒级)。完全相同的只识别一次再映射回原位,
+    // 投票输入与去重前逐项一致,结果不变只省时间。
+    if crops.len() > 8 {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut uniq: Vec<Crop> = Vec::new();
+        let mut map: Vec<usize> = Vec::with_capacity(crops.len());
+        let mut buckets: std::collections::HashMap<u64, Vec<usize>> =
+            std::collections::HashMap::new();
+        for c in crops {
+            let mut h = DefaultHasher::new();
+            c.w.hash(&mut h); c.h.hash(&mut h);
+            for p in &c.rgb { p.hash(&mut h); }
+            let key = h.finish();
+            let found = buckets.get(&key).and_then(|idxs| idxs.iter().copied()
+                .find(|&i| uniq[i].w == c.w && uniq[i].h == c.h && uniq[i].rgb == c.rgb));
+            match found {
+                Some(i) => map.push(i),
+                None => {
+                    buckets.entry(key).or_default().push(uniq.len());
+                    map.push(uniq.len());
+                    uniq.push(c.clone());
+                }
+            }
+        }
+        if uniq.len() < crops.len() {
+            if std::env::var("SCANTEXT_DEBUG").is_ok() {
+                eprintln!("[ocr-dedupe] {} -> {} crops", crops.len(), uniq.len());
+            }
+            let (res, backend) = recognize_batch_cs_inner(accel, &uniq, charset)?;
+            return Ok((map.iter().map(|&i| res[i].clone()).collect(), backend));
+        }
+    }
+    recognize_batch_cs_inner(accel, crops, charset)
+}
+fn recognize_batch_cs_inner(accel: &str, crops: &[Crop], charset: Option<&str>)
+    -> Result<(Vec<(String, f32)>, String), String> {
+    if crops.is_empty() { return Ok((Vec::new(), String::new())); }
     // 构建24分块推理: 变体上百张时整批张量+ORT激活峰值内存过高
     // (大字框选实测OOM被杀),16张一块峰值可控,结果顺序不变
-    if crops.len() > 16 {
-        let mut all = Vec::with_capacity(crops.len());
+    if crops.len() > 8 {
+        // 构建32: 按宽高比排序分块,减少右填充浪费;块8张控峰值/延迟
+        let mut order: Vec<usize> = (0..crops.len()).collect();
+        order.sort_by_key(|&i| (crops[i].w * 48 / crops[i].h.max(1)) as i64);
+        let mut all: Vec<(String, f32)> = vec![(String::new(), 0.0); crops.len()];
         let mut backend = String::new();
-        for chunk in crops.chunks(16) {
-            let (r, be) = recognize_batch_cs(accel, chunk, charset)?;
-            all.extend(r); backend = be;
+        for chunk in order.chunks(8) {
+            let sub: Vec<Crop> = chunk.iter().map(|&i| crops[i].clone()).collect();
+            let (r, be) = recognize_batch_cs(accel, &sub, charset)?;
+            for (k, &i) in chunk.iter().enumerate() { all[i] = r[k].clone(); }
+            backend = be;
         }
         return Ok((all, backend));
     }
@@ -233,7 +315,7 @@ pub fn segment_cells_n(img: &Img, b: BBox, force_n: Option<usize>) -> (Vec<BBox>
     let extent = (x_hi + 1 - x_lo) as f32;
     let ink_h = st.ink.h.max(8) as f32;
     // 估字数: pitch 先验≈字高(汉字方字),谷底墨量越低越像字间
-    // 发光小字 ink_h 含辉光+下行虚高(办公入口22真高约13,extent58
+    // 发光小字 ink_h 含辉光+下行虚高(发光小字样本22真高约13,extent58
     // 估3字真4字);小字 pitch 先验按 ink_h*0.68 估字数
     let pitch_prior = if ink_h < 30.0 { ink_h * 0.68 } else { ink_h };
     let n0 = (extent / pitch_prior).round().clamp(1.0, 40.0) as i32;
@@ -251,8 +333,10 @@ pub fn segment_cells_n(img: &Img, b: BBox, force_n: Option<usize>) -> (Vec<BBox>
             valley += vmin / ink_h; // 谷底残墨比
         }
         // 方字先验: pitch/字高偏离 1.0 罚;字数偏离 n0 轻罚防过切
-        let score = valley * 2.0 + (pitch / pitch_prior - 1.0).abs() * 1.6
-            + (n - n0).abs() as f32 * 0.35;
+        // 构建34: 发光小字辉光连片,谷底证据不可靠(办公4字曾估3字);
+        // 方字pitch先验权重加大,谷底只作辅助
+        let score = valley * 1.1 + (pitch / pitch_prior - 1.0).abs() * 2.8
+            + (n - n0).abs() as f32 * 0.25;
         if score < best_score { best_score = score; best_n = n as usize; }
     }
     let n = force_n.unwrap_or(best_n).clamp(1, 40);
@@ -356,7 +440,7 @@ fn crop_alpha_morph(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style, er
     Crop{w,h,rgb:a.iter().map(|&v|{let g=((1.0-v.clamp(0.0,1.0))*255.0) as u8;[g,g,g]}).collect()}
 }
 
-/// 旋转校正变体: 随手拍倾斜文字(车牌/招牌)按角度旋正 alpha 图再识别
+/// 旋转校正变体: 随手拍倾斜文字(蓝底白字牌面/招牌)按角度旋正 alpha 图再识别
 fn crop_alpha_rot(img: &Img, cell: BBox, pad: i32, st: &crate::core::Style, deg: f32) -> Crop {
     let base = crop_alpha_mode(img, cell, pad, st, true);
     let (w, h) = (base.w, base.h);
@@ -399,7 +483,7 @@ fn crop_lum(img: &Img, cell: BBox, pad: i32, mode: u8) -> Crop {
 
 /// 框选整行自动识别原文字。accel: auto|gpu|cpu。
 /// 小字超分变体(构建19): alpha图3x最近邻放大+白边,PP-OCR对
-/// 极小发光字(办公入口14px)双线性缩到48高会糊掉笔画,像素级
+/// 极小发光字(发光小字样本14px)双线性缩到48高会糊掉笔画,像素级
 /// 放大保留边缘台阶供模型识别。
 fn crop_upscale(base: &Crop, f: usize, border: usize) -> Crop {
     let (w, h) = (base.w * f + border * 2, base.h * f + border * 2);
@@ -413,7 +497,7 @@ fn crop_upscale(base: &Crop, f: usize, border: usize) -> Crop {
     Crop { w, h, rgb }
 }
 
-/// 横向拉伸变体(构建20): 透视/紧框下字格窄于字高(办公入口pitch14
+/// 横向拉伸变体(构建20): 透视/紧框下字格窄于字高(发光小字样本pitch14
 /// vs高22),PP-OCR按方字训练会把办+公粘成#;拉伸1.5/2x恢复方字
 /// 比例再识别。gamma变体: alpha^2/^3细化过曝粘连笔画芯。
 fn crop_stretch(base: &Crop, fx: f32) -> Crop {
@@ -741,7 +825,8 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
     } else if line_best.0 == char_text && !char_text.is_empty() {
         (char_text, (line_best.1 + char_conf) / 2.0, String::new())
     } else if line_best.1 >= char_conf && line_best.0.chars().count() == n {
-        (line_best.0, line_best.1, "整行与逐字识别不一致,请核对原文字".into())
+        // line_best.1含一致/汉字加分,不是概率,折算后报置信免得虚高1.0
+        (line_best.0, (line_best.1 * 0.72).clamp(0.0, 0.95), "整行与逐字识别不一致,请核对原文字".into())
     } else if !char_text.is_empty() {
         (char_text, char_conf,
          if line_best.0.is_empty() { "整行识别为空,采用逐字结果,请核对".into() }
@@ -756,7 +841,7 @@ fn ocr_line_n(img: &Img, b: BBox, accel: &str, force_n: Option<usize>) -> Result
 }
 
 
-/// 蓝牌双行识别: 框内蓝底占比高时按车牌结构处理——
+/// 蓝牌双行识别: 框内蓝底占比高时按蓝底白字牌面结构处理——
 /// 蓝白逐像素分离,上下两行分别整行识别,字符集约束
 /// (上行省份汉字+字母,下行字母数字),倾斜旋正投票。
 fn ocr_plate(img: &Img, b: BBox, accel: &str) -> Option<OcrLine> {
@@ -791,7 +876,7 @@ fn ocr_plate(img: &Img, b: BBox, accel: &str) -> Option<OcrLine> {
         for (t, c) in &res {
             let agree = res.iter().filter(|(t2, _)| t2 == t).count() as f32;
             let mut score = c + (agree - 1.0).max(0.0) * 0.04;
-            // 车牌结构先验: 上行省份+字母两字,下行5位字母数字
+            // 蓝底白字牌面结构先验: 上行省份+字母两字,下行5位字母数字
             let ch: Vec<char> = t.chars().collect();
             if cs.len() > 40 {
                 // 上行结构硬先验: 省份+字母恰2字,3字多为分隔点误读成字母
@@ -872,7 +957,7 @@ fn ocr_plate(img: &Img, b: BBox, accel: &str) -> Option<OcrLine> {
     let conf = if top_ok { (top.1 + bot.1) / 2.0 } else { bot.1 * 0.8 };
     Some(OcrLine { text, conf: conf.min(0.99), chars: Vec::new(),
         backend: "plate".into(),
-        note: if top_ok { String::new() } else { "车牌上行未确认,请核对".into() } })
+        note: if top_ok { String::new() } else { "蓝底白字牌面上行未确认,请核对".into() } })
 }
 
 fn crop_plate_bin(img: &Img, cell: BBox, pad: i32, thr: f32) -> Crop {
@@ -910,16 +995,135 @@ fn rotate_crop(base: &Crop, deg: f32) -> Crop {
 
 /// 多候选字数投票: 切格估字数在发光小字/主行带裁剪时会偏,
 /// 候选 n-2..n+2 逐个逐字+整行识别,以置信与对齐选优,不硬猜。
-pub fn ocr_line(img: &Img, b: BBox, accel: &str) -> Result<OcrLine, String> {
-    // 自研原型对照入口: accel=self 走模板分类器(无第三方权重)
+
+/// 构建32快速识别: 框选后先跑少量变体(整行4+逐字2),秒级出字。
+/// 构建31大模型+7轮字数x上百变体在Windows上要跑数分钟,表现为
+/// 没识别/替换卡死。快路置信够直接用,不够才进全量投票且限时。
+pub fn ocr_line_fast(img: &Img, b: BBox, accel: &str) -> Result<OcrLine, String> {
     if accel == "self" { return self_ocr_line(img, b); }
     if let Some(r) = ocr_plate(img, b, accel) {
         if r.conf >= 0.55 { return Ok(r); }
     }
+    let (cells, st) = segment_cells(img, b);
+    let n = cells.len();
+    if n == 0 { return Err("框内没切出字格,框紧一行字再试".into()); }
+    let pad = (st.ink.h / 8).clamp(2, 10);
+    let line_box = BBox { x: cells[0].x, y: cells[0].y,
+        w: cells[n-1].x + cells[n-1].w - cells[0].x, h: cells[0].h };
+    // 快路变体瘦身: 整行2种足够投票,长行逐字只跑1种,
+    // 大模型 CPU 下变体数直接决定框选识别等多久
+    let mut crops = vec![crop_orig(img, line_box, pad),
+        crop_alpha_mode(img, line_box, pad, &st, true)];
+    if st.ink.h < 36 {
+        crops.push(crop_vstretch(&crop_orig(img, line_box, pad), 1.5));
+        crops.push(crop_upscale(&crop_alpha_thr(img, line_box, pad, &st, 0.55), 3, 12));
+        crops.push(crop_vstretch(&crop_alpha_mode(img, line_box, pad, &st, true), 1.5));
+        crops.push(crop_orig(img, line_box, pad * 2));
+    }
+    let line_variants = crops.len();
+    let per_cell = if n > 6 { 1 } else { 2 };
+    for c in &cells {
+        crops.push(crop_alpha_mode(img, *c, pad, &st, true));
+        if per_cell == 2 { crops.push(crop_orig(img, *c, pad)); }
+    }
+    let mobile_accel = format!("{accel}:mobile");
+    let (res, backend) = recognize_batch(&mobile_accel, &crops)?;
+    let mut chars: Vec<OcrChar> = Vec::new();
+    for i in 0..n {
+        let mut best: (String, f32) = (String::new(), 0.0);
+        for k in 0..per_cell {
+            let (t, c) = &res[line_variants + i * per_cell + k];
+            let cnt = t.chars().count();
+            let mut score = if cnt == 1 { *c } else if cnt == 0 { 0.0 } else { c * 0.55 };
+            if t.chars().next().map_or(false, |ch| !ch.is_alphanumeric()) { score *= 0.25; }
+            if score > best.1 { best = (t.chars().take(1).collect(), score); }
+        }
+        chars.push(OcrChar { text: best.0, conf: best.1, cell: cells[i] });
+    }
+    let char_text: String = chars.iter().map(|c| c.text.as_str()).collect();
+    let char_conf = chars.iter().map(|c| c.conf).sum::<f32>() / n as f32;
+    let mut line_best: (String, f32) = (String::new(), 0.0);
+    for (t, c) in res.iter().take(line_variants) {
+        let cnt = t.chars().count();
+        if cnt == 0 { continue; }
+        let agree = res.iter().take(line_variants).filter(|(t2, _)| t2 == t).count() as f32;
+        let mut score = *c + (agree - 1.0).max(0.0) * 0.04;
+        if cnt != n { score -= (cnt as f32 - n as f32).abs() * 0.10; }
+        if t.chars().any(|ch| !ch.is_alphanumeric()) { score *= 0.6; }
+        if score > line_best.1 { line_best = (t.clone(), score); }
+    }
+    let (text, conf) = if line_best.0 == char_text && !char_text.is_empty() {
+        (char_text, ((line_best.1.min(1.0) + char_conf) / 2.0).max(char_conf))
+    } else if line_best.1 >= char_conf && line_best.0.chars().count() == n {
+        (line_best.0, line_best.1.min(0.99))
+    } else if !char_text.is_empty() {
+        (char_text, char_conf)
+    } else { (line_best.0, line_best.1.min(0.99)) };
+    let note = if conf < 0.75 { "识别置信低,请核对原文字后再替换".into() } else { String::new() };
+    Ok(OcrLine { text, conf: conf.clamp(0.0, 1.0), chars, backend, note })
+}
+
+/// 招牌常用词校正: 实拍小字辉光粘连常把一字读成形近字
+/// (公->业),其余字与常用招牌词完全对上时按常用词校正并明说,
+/// 用户核对原文字时能看到改过。只校正差一字且整词命中词表者。
+pub(crate) fn correct_sign_phrase(r: &mut OcrLine) {
+    const PHRASES: &[&str] = &["办公入口", "办公出口", "停车入口", "停车出口",
+        "安全出口", "消防通道", "紧急出口", "卫生间", "洗手间", "母婴室",
+        "无障碍", "营业时间", "工作人员", "顾客止步", "禁止吸烟", "禁止停车",
+        "小心地滑", "注意安全", "大健康", "健康中心", "服务中心", "物业中心",
+        "电梯厅", "楼梯间", "地下车库", "收费站", "出入口"];
+    let text: Vec<char> = r.text.chars().collect();
+    if text.len() < 3 || r.conf >= 0.95 { return; }
+    for ph in PHRASES {
+        let pc: Vec<char> = ph.chars().collect();
+        if pc.len() != text.len() { continue; }
+        let diff: Vec<usize> = (0..pc.len()).filter(|&i| pc[i] != text[i]).collect();
+        if diff.len() == 1 {
+            r.note = format!("已按招牌常用词校正一字({}->{}),请核对原文字",
+                text[diff[0]], pc[diff[0]]);
+            r.text = ph.to_string();
+            r.conf = r.conf.max(0.80);
+            return;
+        }
+    }
+}
+
+pub fn ocr_line(img: &Img, b: BBox, accel: &str) -> Result<OcrLine, String> {
+    // 自研原型对照入口: accel=self 走模板分类器(无第三方权重)
+    if accel == "self" { return self_ocr_line(img, b); }
+    // 构建32: 快路先行,置信够秒回;不够才全量且限轮限时,不再卡死
+    let fast = ocr_line_fast(img, b, accel);
+    if let Ok(r) = &fast {
+        // 实拍小字快路低置信多为碎片误读(H入2类),须高置信才秒回;
+        // 正常字号快路够用就回,全量投票是卡死主因
+        let small = r.chars.first().map_or(false, |c| c.cell.h < 36);
+        let thr = if small { 0.88 } else { 0.55 };
+        if !r.text.is_empty() && r.conf >= thr {
+            // 构建35: 快路秒回也走招牌常用词校正(此前只有全量
+            // 路径校正,快路读错一字直接当原文字,替换全错位)
+            let mut out = r.clone();
+            correct_sign_phrase(&mut out);
+            return Ok(out);
+        }
+    }
     let (cells0, _) = segment_cells(img, b);
     let est = cells0.len() as i32;
-    let mut best: Option<(f32, OcrLine)> = None;
-    for n in (est - 2).max(1)..=(est + 4).min(40) {
+    let fast_has_text = fast.as_ref().map(|r| !r.text.is_empty()).unwrap_or(false);
+    let mut best: Option<(f32, OcrLine)> = fast.ok().map(|r| (r.conf, r));
+    let t0 = std::time::Instant::now();
+    // 快路已出字时全量投票只补两轮字数候选且 5 秒封顶:
+    // 框选识别要秒出字给用户核对,跑满四轮在真机就是"无法识别"
+    // 小字切格易少估一字: 候选顺序 est -> est+1 -> est-1,
+    // 且至少跑满两轮才许超时退出(旧逻辑5秒封顶只跑一轮,
+    // 正确字数的候选根本没机会)
+    let small = cells0.first().map_or(false, |c| c.h < 36);
+    let rounds: Vec<i32> = if fast_has_text && !small {
+        vec![est, est + 1]
+    } else { vec![est, est + 1, est - 1, est + 2] }
+        .into_iter().filter(|n| (1..=40).contains(n)).collect();
+    let budget: u64 = if small { 15 } else { 8 };
+    for (ri, n) in rounds.iter().copied().enumerate() {
+        if ri >= 2 && best.is_some() && t0.elapsed().as_secs() >= budget { break; }
         let r = ocr_line_n(img, b, accel, Some(n as usize))?;
         if r.backend == "tesseract" { return Ok(r); }
         let cnt = r.text.chars().count() as i32;
@@ -929,7 +1133,7 @@ pub fn ocr_line(img: &Img, b: BBox, accel: &str) -> Result<OcrLine, String> {
             else if !c.is_alphanumeric() {0.35} else {0.0}).sum();
         let cjk = r.text.chars().filter(|c| ('\u{4e00}'..='\u{9fff}').contains(c)).count() as f32;
         // 构建24: 汉字行混入ASCII碎片(0/Q/6等)多为切格误读,逐字罚;
-        // 纯ASCII行(车牌/英文)不罚
+        // 纯ASCII行(蓝底白字牌面/英文)不罚
         let ascii_mix = if cjk >= 1.0 {
             r.text.chars().filter(|c| c.is_ascii_alphanumeric()).count() as f32
         } else { 0.0 };
@@ -963,15 +1167,17 @@ pub fn ocr_line(img: &Img, b: BBox, accel: &str) -> Result<OcrLine, String> {
                 && br.text.chars().count() as i32 == est { break; }
         }
     }
-    Ok(best.unwrap().1)
+    let mut out = best.unwrap().1;
+    correct_sign_phrase(&mut out);
+    Ok(out)
 }
 
-/// 自研轻量识别原型(构建24,ScanText原创算法,无第三方权重):
+/// 自研轻量识别原型(构建24,摹字 MoType 原创算法,无第三方权重):
 /// 逐像素alpha分割切字格 -> 字格归一24x24 -> 与系统字体渲染的
 /// 候选字模板做IoU+行列投影笔画特征匹配。零模型体积、纯CPU,
 /// 候选集为常用字表;准确率不及PP-OCR大模型,定位为离线兜底/
 /// 对照验证,主识别仍为PP-OCRv4(第三方,Apache-2.0)。
-const SELF_CHARS: &str = "的一是了不人在有他这上着个地到大里说去子得也和那要下看天时过出小么起你都把好还多没为又可家学只以主会样年想生同老中从自面前头道它后然走很像见两用她国动进成回什边作对开而己些现山民候经发工向事命给长水几义三声于高正心反明看定见加只主没如被化更向法水定进现作与但外两间由问很最重并物手应战向头文体政美相见被利什二等产或新制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口出入办公出口入口医院学校停车收费卫生间男女大小上下左右前后里外开关门窗房楼层号室区市县省镇村路街道桥站场馆店超市银行酒店饭餐茶酒药书店影院公园广场中心大厦小区物业保安消防安全出口紧急疏散通道电梯楼梯厕所洗手间母婴无障碍残疾人专用优先座位请勿吸烟禁止停车限速慢行注意安全小心地滑当心触电高压危险施工区域闲人免进工作人员通道顾客止步营业时间开放关闭休息节假日周一二三四五六日今明昨早晚夜春夏秋冬东南西北春夏秋冬年月日时分秒元角分钱价格优惠活动促销新品上市热卖推荐精选品质保证服务电话地址联系我们关于公司简介产品中心新闻动态下载支持帮助常见问题意见反馈登录注册账号密码验证码确认取消提交保存删除编辑新增查询搜索筛选排序分页上一页下一页首页末页返回刷新加载中请稍候成功失败错误警告提示信息通知公告重要紧急普通一般良好优秀合格不合格通过审核批准拒绝同意反对支持反对赞成弃权投票选举会议讨论决定执行落实推进完成进行开始结束暂停继续停止启动关闭打开关闭锁定解锁授权权限管理员用户角色部门岗位职责任务项目计划进度报告总结分析数据统计图表报表导出导入打印预览设置选项配置参数属性状态类型级别优先紧急重要普通低高风险问题缺陷需求功能模块系统平台应用软件硬件网络服务器数据库接口服务客户端浏览器移动桌面版本更新升级维护备份恢复同步上传下载文件图片视频音频文档表格演示压缩解压加密解密签名证书密钥令牌会话缓存日志监控告警性能优化加速稳定可靠安全隐私保护协议条款政策法规标准规范流程制度管理运营市场销售客服售后维修保养检测检验质量控制生产制造研发设计测试发布部署上线下线迭代版本分支合并冲突解决代码审查单元集成系统验收交付上线运营维护支持培训文档手册指南教程示例演示案例方案解决架构技术框架语言工具环境配置安装卸载启动停止重启运行调试日志错误异常处理性能瓶颈优化重构代码质量规范注释命名格式缩进空格换行括号引号分号逗号句号问号叹号冒号顿号书名号引号括号ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+const SELF_CHARS: &str = "的一是了不人在有他这上着个地到大里说去子得也和那要下看天时过出小么起你都把好还多没为又可家学只以主会样年想生同老中从自面前头道它后然走很像见两用她国动进成回什边作对开而己些现山民候经发工向事命给长水几义三声于高正心反明看定见加只主没如被化更向法水定进现作与但外两间由问很最重并物手应战向头文体政美相见被利什二等产或新制身果加西斯月话合回特代内信表化老给世位次度门任常先海通教儿原东声提立及比员解水名真论处走义各入几口出入替换小字样本入口医院学校停车收费卫生间男女大小上下左右前后里外开关门窗房楼层号室区市县省镇村路街道桥站场馆店超市银行酒店饭餐茶酒药书店影院公园广场中心大厦小区物业保安消防安全出口紧急疏散通道电梯楼梯厕所洗手间母婴无障碍残疾人专用优先座位请勿吸烟禁止停车限速慢行注意安全小心地滑当心触电高压危险施工区域闲人免进工作人员通道顾客止步营业时间开放关闭休息节假日周一二三四五六日今明昨早晚夜春夏秋冬东南西北春夏秋冬年月日时分秒元角分钱价格优惠活动促销新品上市热卖推荐精选品质保证服务电话地址联系我们关于公司简介产品中心新闻动态下载支持帮助常见问题意见反馈登录注册账号密码验证码确认取消提交保存删除编辑新增查询搜索筛选排序分页上一页下一页首页末页返回刷新加载中请稍候成功失败错误警告提示信息通知公告重要紧急普通一般良好优秀合格不合格通过审核批准拒绝同意反对支持反对赞成弃权投票选举会议讨论决定执行落实推进完成进行开始结束暂停继续停止启动关闭打开关闭锁定解锁授权权限管理员用户角色部门岗位职责任务项目计划进度报告总结分析数据统计图表报表导出导入打印预览设置选项配置参数属性状态类型级别优先紧急重要普通低高风险问题缺陷需求功能模块系统平台应用软件硬件网络服务器数据库接口服务客户端浏览器移动桌面版本更新升级维护备份恢复同步上传下载文件图片视频音频文档表格演示压缩解压加密解密签名证书密钥令牌会话缓存日志监控告警性能优化加速稳定可靠安全隐私保护协议条款政策法规标准规范流程制度管理运营市场销售客服售后维修保养检测检验质量控制生产制造研发设计测试发布部署上线下线迭代版本分支合并冲突解决代码审查单元集成系统验收交付上线运营维护支持培训文档手册指南教程示例演示案例方案解决架构技术框架语言工具环境配置安装卸载启动停止重启运行调试日志错误异常处理性能瓶颈优化重构代码质量规范注释命名格式缩进空格换行括号引号分号逗号句号问号叹号冒号顿号书名号引号括号ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 fn norm24(alpha: &[f32], w: usize, h: usize) -> Vec<f32> {
     // 墨迹框裁剪后双线性归一24x24
     let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0usize, 0usize);

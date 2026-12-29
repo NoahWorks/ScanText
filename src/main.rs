@@ -1,3 +1,5 @@
+// 命令行入口: serve 本地服务 / replace 单图替换 / pdf 拆页。
+// 桌面版走 src-tauri, 这里留着是为了无界面时也能测核心算法。
 mod core;
 use core::*;
 
@@ -9,7 +11,7 @@ fn main() {
         "replace" => {
             // replace 输入 输出 x y w h 新文字 [auto|sans|serif|kai|fang] [--font 路径] [--orig 原文字]
             if args.len() < 9 {
-                eprintln!("用法: scan-text-ps replace 输入图 输出图 x y w h 新文字 [字体] [--font 路径] [--orig 原文字(缺省自动OCR)] [--rotate 度] [--glow 0-1] [--blur 像素] [--quality auto|fluid|balanced|extreme] [--export original|high|compressed]");
+                eprintln!("用法: motype replace 输入图 输出图 x y w h 新文字 [字体] [--font 路径] [--orig 原文字(缺省自动OCR)] [--rotate 度] [--glow 0-1] [--blur 像素] [--quality auto|fluid|balanced|extreme] [--export original|high|compressed]");
                 std::process::exit(2);
             }
             let mut img = image::open(&args[2]).expect("打开输入图失败").to_rgba8();
@@ -116,12 +118,12 @@ fn main() {
             // 构建29自复检: 合成图整行替换后框外逐像素零变化才算过
             let mut img = image::RgbaImage::from_pixel(320, 96, image::Rgba([245,245,245,255]));
             let b = BBox { x: 40, y: 30, w: 240, h: 40 };
-            let mut p = Params::default(); p.orig_text = "办公入口".into();
+            let mut p = Params::default(); p.orig_text = "发光小字样本".into();
             // 先在图上画原字(用替换本身在空白底生成参考)
-            let _ = replace_text(&mut img, b, "办公入口", &p, None);
+            let _ = replace_text(&mut img, b, "发光小字样本", &p, None);
             let before = img.clone();
-            let mut p2 = Params::default(); p2.orig_text = "办公入口".into();
-            match replace_text(&mut img, b, "办公出口", &p2, None) {
+            let mut p2 = Params::default(); p2.orig_text = "发光小字样本".into();
+            match replace_text(&mut img, b, "替换小字样本", &p2, None) {
                 Ok(_) => {
                     let mut outside = 0usize;
                     for (x, y, px) in img.enumerate_pixels() {
@@ -136,7 +138,7 @@ fn main() {
             }
         }
         _ => {
-            println!("ScanText PS 图片/扫描件/PDF 文字替换\n  serve [端口]                          启动界面(默认8765)\n  replace 输入 输出 x y w h 新文字 [字体] [--orig 原文字]  命令行替换\n  analyze 输入 x y w h [原文字]          采样字色/笔画/倾斜/字体\n  pdf 输入.pdf 输出目录 [dpi]            PDF 逐页渲染成图\n  export-pdf 输出.pdf 图片...            图片合成 PDF\n  ocr-line 输入 x y w h                 框选整行自动识别原文字(内置PP-OCR)\n  ocr 输入                              OCR识别(tesseract回退)");
+            println!("摹字 MoType 图片/扫描件/PDF 文字替换\n  serve [端口]                          启动界面(默认8765)\n  replace 输入 输出 x y w h 新文字 [字体] [--orig 原文字]  命令行替换\n  analyze 输入 x y w h [原文字]          采样字色/笔画/倾斜/字体\n  pdf 输入.pdf 输出目录 [dpi]            PDF 逐页渲染成图\n  export-pdf 输出.pdf 图片...            图片合成 PDF\n  ocr-line 输入 x y w h                 框选整行自动识别原文字(内置PP-OCR)\n  ocr 输入                              OCR识别(tesseract回退)");
         }
     }
 }
