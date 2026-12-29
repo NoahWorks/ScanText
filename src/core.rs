@@ -3341,7 +3341,7 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
             let v = u32::from_str_radix(&ink_hex[1..], 16).unwrap_or(0);
             Some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
         } else { None };
-        return match hand::write_handwriting(&mut img, b, &text, &style, sample.as_ref(), &json_str(body, "pen"), drift, ink_override, json_num(body, "snap").map_or(true, |v| v > 0.5)) {
+        return match hand::write_handwriting(&mut img, b, &text, &style, sample.as_ref(), &json_str(body, "pen"), drift, ink_override, json_num(body, "snap").map_or(true, |v| v > 0.5), json_num(body, "lineGen").map_or(false, |v| v > 0.5)) {
             Ok((reused, total, size, pitch)) => ("application/json".into(), format!(
                 "{{\"image\":\"{}\",\"reused\":{},\"total\":{},\"size_px\":{:.0},\"pitch_px\":{:.0}}}",
                 png_b64(&img), reused, total, size, pitch)),
@@ -3418,7 +3418,7 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
             Err(e) => err_json(&e),
         };
     }
-    // PDF多页扫描查验:逐页分行OCR,逐字置信度,
+    // PDF多页扫描查验(Noah令):逐页分行OCR,逐字置信度,
     // 把握不准(conf<阈值)前端标红,点击定位原图高亮修正回填
     if req.starts_with("POST /api/pdf-scan") {
         let pdf = b64_decode(&json_str(body, "pdf"));
@@ -3433,11 +3433,38 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
             let mut lj = Vec::new();
             for (lb, r) in &lines {
                 let misalign = r.chars.len() != r.text.chars().count();
-                let chars: Vec<String> = r.chars.iter().map(|c| format!(
+                let chars: Vec<String> = r.chars.iter().map(|c| {
+                    // OCR80集成门控(构建41):PP-OCR与三模型双过才
+                    // 放行降误红;集成不一致强制标红防漏检。
+                    let mut conf = if misalign { c.conf.min(0.5) } else { c.conf };
+                    if !misalign && c.cell.w > 4 && c.cell.h > 4 {
+                        let mut cell = vec![1f32; 48 * 48];
+                        for yy in 0..48 { for xx in 0..48 {
+                            let px = c.cell.x + (xx as i32 * c.cell.w / 48);
+                            let py = c.cell.y + (yy as i32 * c.cell.h / 48);
+                            if px >= 0 && py >= 0
+                                && (px as u32) < img.width()
+                                && (py as u32) < img.height() {
+                                let p = img.get_pixel(px as u32, py as u32);
+                                cell[yy * 48 + xx] = (p[0] as f32
+                                    + p[1] as f32 + p[2] as f32) / 765.0;
+                            }
+                        }}
+                        // 构建42双引擎互证:OCR80独立解码与PP-OCR
+                        // 同字才放行降误红,不一致必红防漏检
+                        if let Ok(d) = engine::ocr_decode(&cell) {
+                            let pp_ch = c.text.chars().next().unwrap_or('?');
+                            if engine::ocr_accept(pp_ch, conf, &d) {
+                                conf = conf.max(0.93);
+                            } else {
+                                conf = conf.min(0.5);
+                            }
+                        }
+                    }
+                    format!(
                     "{{\"x\":{},\"y\":{},\"w\":{},\"h\":{},\"text\":\"{}\",\"conf\":{:.3}}}",
                     c.cell.x, c.cell.y, c.cell.w, c.cell.h,
-                    json_escape(&c.text),
-                    if misalign { c.conf.min(0.5) } else { c.conf })).collect();
+                    json_escape(&c.text), conf) }).collect();
                 let matches = if find.is_empty() { 0 }
                     else { r.text.matches(&find).count() };
                 total_match += matches;

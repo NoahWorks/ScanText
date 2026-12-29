@@ -1317,7 +1317,7 @@ fn pen_transform(alpha: &mut Vec<f32>, w: usize, h: usize, pen: &str, size: f32,
     }}
 }
 
-/// 多点控制变形: 字形上布控制点网格,TPS薄板样条逐点
+/// 多点控制变形(Noah思路): 字形上布控制点网格,TPS薄板样条逐点
 /// 位移调笔画走向/宽高/起收笔;每点带墨压值,TPS插值成压力场
 /// 控制深浅(主体实墨,起收/边缘轻微笔压差)。
 /// 新老共同生成: 16x16 密集网格(GPU训练验证16最优,32/64更差)
@@ -1456,9 +1456,120 @@ fn font_ink_ratio(font: &FontRef) -> f32 {
 
 /// 把手写字写进框选区: 自动字号适配框,逐字抖动/倾斜/墨色,样本字形优先复用。
 /// 返回 (复用字数, 总字数)
+
+/// 神经整行生成路(构建42,高级可选默认关):模板行+样本风格行
+/// ->combo77/combo74行生成->质量门(Tversky保真+判别器)选最佳,
+/// 生成alpha贴基线合成整行。任一步失败返回false,回退逐字路线。
+fn neural_line(img: &mut Img, b: BBox, line: &str, baseline: f32,
+               size: f32, font: &FontRef, sample: Option<&HandSample>,
+               ink: [u8; 3], pen: &str) -> bool {
+    use crate::core::engine;
+    // 模板行64x256:字体渲染目标文字,横向压进256
+    let chars: Vec<char> = line.chars().filter(|c| *c != ' ').collect();
+    if chars.is_empty() { return false; }
+    // 训练行宽256约容4字,8字挤一行生成必糊;长行按4字分段生成拼接
+    if chars.len() > 4 {
+        let mut ok = true;
+        for (ci, chunk) in chars.chunks(4).enumerate() {
+            let sub: String = chunk.iter().collect();
+            let mut bb = b;
+            bb.x = b.x + (ci as f32 * 4.0 * size * 0.92) as i32;
+            bb.w = (4.0 * size * 0.92) as i32 + 8;
+            if !neural_line(img, bb, &sub, baseline, size, font,
+                            sample, ink, pen) { ok = false; }
+        }
+        return ok;
+    }
+    let cell_w = 256.0 / chars.len() as f32;
+    let mut template = vec![0f32; 64 * 256];
+    for (i, ch) in chars.iter().enumerate() {
+        let sf = font.as_scaled(PxScale::from(56.0));
+        let gid = font.glyph_id(*ch);
+        if gid.0 == 0 { return false; }
+        let g = gid.with_scale_and_position(PxScale::from(56.0),
+            ab_glyph::point(i as f32 * cell_w + 2.0, sf.ascent() + 4.0));
+        if let Some(out) = font.outline_glyph(g) {
+            let bb = out.px_bounds();
+            out.draw(|gx, gy, cov| {
+                let x = bb.min.x as i32 + gx as i32;
+                let y = bb.min.y as i32 + gy as i32;
+                if x >= 0 && y >= 0 && x < 256 && y < 64 {
+                    let idx = y as usize * 256 + x as usize;
+                    template[idx] = (template[idx] + cov).min(1.0);
+                }
+            });
+        }
+    }
+    // 风格行x3:样本原字形拼3行(每行4字),没样本用模板行充当
+    let mut style_lines = vec![0f32; 3 * 64 * 256];
+    let glyphs: Vec<&(Vec<f32>, usize, usize, f32, f32)> = sample
+        .map(|s| s.glyphs.values().take(12).collect())
+        .unwrap_or_default();
+    if glyphs.len() >= 4 {
+        for (i, (src, sw, sh, _, _)) in glyphs.iter().enumerate() {
+            let (row, col) = (i / 4, i % 4);
+            for y in 0..56 { for x in 0..56 {
+                let v = src[(y * sh / 56).min(sh - 1) * sw
+                    + (x * sw / 56).min(sw - 1)];
+                style_lines[row * 64 * 256 + (y + 4) * 256 + col * 64 + x + 4] = v;
+            }}
+        }
+    } else {
+        for r in 0..3 {
+            style_lines[r * 64 * 256..(r + 1) * 64 * 256]
+                .copy_from_slice(&template);
+        }
+    }
+    // 笔型嵌入只有3类(0..2),gel等默认归2,越界会Gather报错回退
+    let pen_id: i64 = match pen { "fountain" => 0, "brush" => 1, _ => 2 };
+    let mut best: Option<(f32, Vec<f32>)> = None;
+    for (enc, gen, dis) in [
+        ("combo77_style_encoder48.onnx", "combo77_generator.onnx",
+         "combo77_discriminator.onnx"),
+        ("combo74_style_encoder.onnx", "combo74_generator.onnx",
+         "combo74_discriminator.onnx")] {
+        let sv = match engine::style_encode(enc, &style_lines) { Ok((v,_)) => v, Err(e) => { eprintln!("linegen enc {enc}: {e}"); continue } };
+        let alpha = match engine::generate_line(gen, &template, &sv, pen_id) {
+            Ok(a) => a, Err(e) => { eprintln!("linegen gen {gen}: {e}"); continue } };
+        let fidelity = engine::tversky(&alpha, &template);
+        eprintln!("linegen {gen} fidelity={fidelity:.3}");
+        if fidelity < 0.30 { continue; } // 毁字弃用
+        let real = engine::discriminate(dis, &alpha)
+            .map(|l| 1.0 / (1.0 + (-l).exp())).unwrap_or(0.5);
+        let score = fidelity + 0.35 * real;
+        if best.as_ref().map_or(true, |(bs, _)| score > *bs) {
+            best = Some((score, alpha));
+        }
+    }
+    let Some((_, alpha)) = best else { return false };
+    // 合成:64x256 -> 行宽x字高,墨迹底贴基线
+    let line_w = (chars.len() as f32 * size * 0.92).min(b.w as f32 * 0.96);
+    let line_h = size * 1.12;
+    let x0 = b.x as f32 + size * 0.10;
+    let y0 = baseline - line_h * 0.88;
+    for iy in 0..line_h as i32 { for ix in 0..line_w as i32 {
+        let sx = ix as f32 / line_w * 255.0;
+        let sy = iy as f32 / line_h * 63.0;
+        let a = ((alpha[sy as usize * 256 + sx as usize] - 0.22) / 0.78).clamp(0.0, 1.0);
+        if a < 0.03 { continue; }
+        let (px, py) = (x0 as i32 + ix, y0 as i32 + iy);
+        if px < b.x || px >= b.x + b.w || py < b.y || py >= b.y + b.h
+            || px < 0 || py < 0
+            || px >= img.width() as i32 || py >= img.height() as i32 {
+            continue;
+        }
+        let p = img.get_pixel_mut(px as u32, py as u32);
+        for c in 0..3 {
+            p[c] = (p[c] as f32 * (1.0 - a) + ink[c] as f32 * a) as u8;
+        }
+    }}
+    true
+}
+
 pub fn write_handwriting(img: &mut Img, b: BBox, text: &str, style: &str,
                          sample: Option<&HandSample>, pen: &str, drift: f32,
-                         ink_override: Option<[u8; 3]>, snap: bool)
+                         ink_override: Option<[u8; 3]>, snap: bool,
+                         line_gen: bool)
                          -> Result<(usize, usize, f32, f32), String> {
     // 自动样式: 学过样本就用与样本最像的字体写新字
     let style = if style == "auto" || style.is_empty() {
@@ -1498,7 +1609,7 @@ pub fn write_handwriting(img: &mut Img, b: BBox, text: &str, style: &str,
     }
     // 先检测框内横线(蓝灰长线): 有横线时字号必须贴合行距,
     // 以前字号只按框高放大(比行距还大),字顶被切、基线乱贴。
-    // 基线模型: 识别模板横线/方框格线/斜线,
+    // 基线模型(Noah令专门做): 识别模板横线/方框格线/斜线,
     // 框选区有横线新文字自动吸附横线0偏移。线像素=蓝灰线或
     // 灰线(排除黑墨字);斜线角度用投影峰值搜索(-6..6度),
     // 基线随x按角度走;只有一条线时行距按样本/字号推算。
@@ -1552,6 +1663,36 @@ pub fn write_handwriting(img: &mut Img, b: BBox, text: &str, style: &str,
         }
         (out, ang)
     } else { (Vec::new(), 0.0) };
+    // 基线模型76兜底(构建41):规则检测没找到横线时,神经模型
+    // 识别模板类型/角度/行剖面,剖面峰值合成吸附基线。
+    let (ruled, ruled_angle) = if snap && ruled.is_empty() {
+        let (x0, x1) = (b.x.max(0), (b.x + b.w).min(img.width() as i32));
+        let (y0, y1) = (b.y.max(0), (b.y + b.h).min(img.height() as i32));
+        let (bw, bh) = ((x1 - x0).max(1) as usize, (y1 - y0).max(1) as usize);
+        let mut alpha = vec![0f32; bw * bh];
+        for y in 0..bh { for x in 0..bw {
+            let p = img.get_pixel((x0 + x as i32) as u32, (y0 + y as i32) as u32);
+            let lum = (p[0] as f32 + p[1] as f32 + p[2] as f32) / 765.0;
+            alpha[y * bw + x] = (1.0 - lum).clamp(0.0, 1.0);
+        }}
+        match crate::core::engine::baseline_detect(&alpha, bw, bh) {
+            Ok((kind, ang, _sp, _off, prof)) if kind != 3 => {
+                let peak = prof.iter().cloned().fold(0f32, f32::max);
+                let mut lines: Vec<f32> = Vec::new();
+                for (i, &v) in prof.iter().enumerate() {
+                    if v > peak * 0.55 && (i == 0 || prof[i - 1] <= v)
+                        && (i + 1 >= prof.len() || prof[i + 1] <= v) {
+                        let ly = y0 as f32 + (i as f32 + 0.5) / 96.0 * bh as f32;
+                        if lines.last().map_or(true, |l: &f32| ly - l > 18.0) {
+                            lines.push(ly);
+                        }
+                    }
+                }
+                if lines.len() >= 2 { (lines, ang) } else { (ruled, ruled_angle) }
+            }
+            _ => (ruled, ruled_angle),
+        }
+    } else { (ruled, ruled_angle) };
     // 横线行距(中位差);只有一条线时无行距概念
     let ruled_gap: Option<f32> = if ruled.len() == 1 {
         // 一条横线: 行距按样本学到的推算,后续行等距吸附
@@ -1656,6 +1797,12 @@ pub fn write_handwriting(img: &mut Img, b: BBox, text: &str, style: &str,
     let snapped = ruled_gap.is_some() && !ruled.is_empty();
     let (mut reused, mut total) = (0usize, 0usize);
     for (li, line) in wrapped.iter().enumerate() {
+        // 神经整行生成可选路:成功整行落墨跳过逐字,失败回退逐字
+        if line_gen && neural_line(img, b, line, baselines[li], size,
+                                   &font, sample, ink, pen) {
+            total += line.chars().filter(|c| *c != ' ').count();
+            continue;
+        }
         let line_seed = 9000 + li as u64 * 77;
         // 行首位置默认固定,开漂移才随机缩进
         let mut caret = b.x as f32 + size * (0.10 + seed_rand(line_seed) * 0.30 * messy);
@@ -1865,7 +2012,14 @@ pub fn write_handwriting(img: &mut Img, b: BBox, text: &str, style: &str,
                             }
                         }
                         crate::core::engine::pick_best(cands, &orig,
-                            |a| realness(a, gw, gh))
+                            |a| {
+                                let r = realness(a, gw, gh);
+                                // combo77判别器真人分融合(构建41)
+                                match crate::core::engine::neural_realness(a, gw, gh) {
+                                    Some(n) => 0.6 * r + 0.4 * n,
+                                    None => r,
+                                }
+                            })
                             .map(|(_, a, _)| a).unwrap_or(orig)
                     }
                 };
@@ -1973,7 +2127,7 @@ pub fn write_handwriting(img: &mut Img, b: BBox, text: &str, style: &str,
             let adv_eff = if is_reused {
                 (adv * spacing_factor).max(gw as f32 + size * 0.06)
             } else { adv * spacing_factor };
-            // 连笔默认关(默认关:学不会不强求)。
+            // 连笔默认关(Noah 2026-12-29定: 学不会不强求)。
             // 旧逻辑学过样本就自动连,字距紧时连接线两端几乎
             // 重合(x0按字宽0.88、x1按压缩后字距),28次盖章
             // 叠成字间小墨点(把·项目/三·点)。只有用户在高级

@@ -157,7 +157,7 @@ footer .sp{flex:1}
 </style></head><body>
 <header>
 <button id="sbBtn" title="折叠侧栏 Ctrl+B" aria-label="折叠侧栏">☰</button>
-<div class="logo">摹</div><b>摹字 MoType</b><span class="ver">V2.1 · 构建40</span>
+<div class="logo">摹</div><b>摹字 MoType</b><span class="ver">V2.1 · 构建41</span>
 <div id="tabs" role="tablist"><button id="tabWelcome" class="on" role="tab">欢迎</button><button id="tabEditor" role="tab">文字替换</button><button id="tabHand" role="tab">手写字</button></div>
 <div class="sp"></div>
 <button id="openBtn">打开图片 / PDF</button>
@@ -315,7 +315,7 @@ footer .sp{flex:1}
 </select>
 <label for="sampleText">样本里写的字（可选，填了原字形对位更准，一行对应一行）</label>
 <textarea id="sampleText" rows="2" placeholder="不填就自动识别样本文字"></textarea>
-<label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="snapOn" checked> 基线吸附横线（默认开，0偏移）</label><label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="driftOn"> 基线漂移（默认关，字底齐平；打开后逐字上下漂）</label>
+<label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="snapOn" checked> 基线吸附横线（默认开，0偏移）</label><label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="driftOn"> 基线漂移（默认关，字底齐平；打开后逐字上下漂）</label><label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-sm);color:var(--text)"><input type="checkbox" id="lineGenOn"> 神经整行生成（高级可选，默认关；整行一次生成，失败自动回退逐字）</label>
 <label for="driftAmt">漂移量 <span id="driftVal">8%</span></label>
 <input type="range" id="driftAmt" min="1" max="22" value="8" disabled>
 </details>
@@ -972,7 +972,7 @@ $('handWrite').onclick=async()=>{
   const btn=$('handWrite');btn.disabled=true;busy(true);const stopW=elapsedTimer(btn,'书写');
   try{
     const d=await api('/api/handwrite',{image:hB64,x:Math.round(hBox.x),y:Math.round(hBox.y),
-      w:Math.round(hBox.w),h:Math.round(hBox.h),text:text,style:$('handStyle').value,sample:sampleToken?'':sampleB64,sample_token:sampleToken,sample_pdf:'',sample_text:$('sampleText').value,sample_tier:$('sampleTier').value,crop_x:0,crop_y:0,crop_w:0,crop_h:0,pen:$('handPen').value,ink_color:$('inkAuto').checked?'':$('inkColor').value,use_profile:$('libProfile').value,drift:$('driftOn').checked?$('driftAmt').value/100:0,snap:$('snapOn').checked?1:0},60000);
+      w:Math.round(hBox.w),h:Math.round(hBox.h),text:text,style:$('handStyle').value,sample:sampleToken?'':sampleB64,sample_token:sampleToken,sample_pdf:'',sample_text:$('sampleText').value,sample_tier:$('sampleTier').value,crop_x:0,crop_y:0,crop_w:0,crop_h:0,pen:$('handPen').value,ink_color:$('inkAuto').checked?'':$('inkColor').value,use_profile:$('libProfile').value,drift:$('driftOn').checked?$('driftAmt').value/100:0,snap:$('snapOn').checked?1:0,lineGen:$('lineGenOn').checked?1:0},60000);
     if(d.error){msg(d.error,'err');toast(d.error,true);return;}
     hHistory.push(hB64);$('handUndo').disabled=false;
     hShow(d.image);

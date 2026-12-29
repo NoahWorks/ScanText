@@ -114,6 +114,24 @@ fn main() {
                 Err(e) => { eprintln!("{e}"); std::process::exit(1); }
             }
         }
+        "ocr-cells" => {
+            let data = std::fs::read(&args[2]).expect("打开失败");
+            let cells: Vec<Vec<f32>> = data.chunks_exact(48 * 48 * 4)
+                .map(|chunk| chunk.chunks_exact(4)
+                    .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect())
+                .collect();
+            match core::engine::ocr_decode_batch(&cells) {
+                Ok(ds) => for (i, d) in ds.iter().enumerate() {
+                    println!("{i}\t{}\t{:.4}\t{:.4}\t{}\t{}",
+                        d.ch, d.conf, d.margin, d.agree as u8, d.second);
+                },
+                Err(e) => { eprintln!("{e}"); std::process::exit(1); }
+            }
+        }
+        "engine-selftest" => {
+            for (n, r) in core::engine::selftest_all() { println!("{n} {r}"); }
+            println!("all_models_present={}", core::engine::all_models_present());
+        }
         "selftest" => {
             // 构建29自复检: 合成图整行替换后框外逐像素零变化才算过
             let mut img = image::RgbaImage::from_pixel(320, 96, image::Rgba([245,245,245,255]));
