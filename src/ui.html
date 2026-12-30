@@ -65,7 +65,7 @@ section.on{display:flex;animation:pageIn var(--t-slow) var(--ease)}
 /* 欢迎页 */
 #welcome{flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:var(--sp-7);}
 #welcome h1{font-size:var(--fs-title);margin:0 0 8px;font-weight:700;letter-spacing:-.01em}
-#welcome .sub{color:#52525b;font-size:14px;line-height:1.8;max-width:620px}
+#welcome .sub{color:var(--muted);font-size:14px;line-height:1.8}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:var(--sp-3);margin:var(--sp-5) 0;max-width:920px}
 .card{white-space:normal;background:var(--surface);border:1px solid var(--border);border-radius:var(--r-lg);padding:var(--sp-4);cursor:pointer;text-align:left;width:100%;
   transition:border-color var(--t) var(--ease),transform var(--t) var(--ease),box-shadow var(--t) var(--ease);animation:pageIn var(--t-slow) var(--ease) both}
@@ -154,12 +154,78 @@ footer .sp{flex:1}
   *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
   button:active,.card:hover{transform:none}
 }
+
+/* ===== 构建44 Muse电脑版式设计语言:暖侧栏/圆角卡片/浅深色/克制动效 ===== */
+:root{--side-w:248px;--header-h:52px;--footer-h:30px;--panel-w:308px;--r-lg:16px;--r-md:10px;
+--bg:#f3f0ea;--side:#f7f4ee;--card:#fffdfa;--hover:#ede8df;--active:#e7e0d2;--stage:#eae5db;
+--shadow-sm:0 1px 2px rgba(60,45,25,.05),0 4px 16px rgba(60,45,25,.05)}
+html[data-theme=dark]{--surface:#262422;--surface-muted:#201e1c;--stage:#171615;--text:#f2ede6;--muted:#a89f93;
+--border:#3a3631;--border-strong:#4c463f;--accent:#f2ede6;--on-accent:#211d19;--sel:#e0653a;
+--bg:#171615;--side:#1e1c1a;--card:#262422;--hover:#2e2a27;--active:#38322c;
+--warn-bg:#33270f;--warn-border:#6b5518;--warn-text:#f0c96a;--shadow:0 12px 36px rgba(0,0,0,.45);
+--shadow-sm:0 1px 2px rgba(0,0,0,.3),0 4px 16px rgba(0,0,0,.25)}
+body{background:var(--bg);transition:background var(--t) var(--ease),color var(--t) var(--ease)}
+header{background:var(--side);border-bottom:1px solid var(--border);padding:0 16px;gap:12px}
+header .logo{width:30px;height:30px;border-radius:9px;background:var(--card);box-shadow:var(--shadow-sm)}
+#tabs{background:var(--hover);border-radius:10px}
+#tabs button{color:var(--muted);border-radius:8px}
+#tabs button:hover{background:var(--active)}
+#tabs button.on{background:var(--card);color:var(--text);box-shadow:var(--shadow-sm)}
+aside{background:var(--side)}
+aside .inner{padding:18px 12px}
+aside .cap{color:var(--muted);font-weight:600;padding:14px 10px 6px}
+.nav{padding:9px 10px;border-radius:10px;color:var(--text);gap:10px}
+.nav:hover{background:var(--hover)}
+.nav.on{background:var(--active);font-weight:600;box-shadow:inset 0 0 0 1px var(--border)}
+.nav svg{width:17px;height:17px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;opacity:.75}
+.nav.on svg{opacity:1;color:var(--sel)}
+.nav .dot{display:none}
+aside .foot{border-top:1px solid var(--border);padding:12px 10px 2px;color:var(--muted)}
+main{background:var(--bg)}
+section.on{animation:pageIn 240ms var(--ease)}
+#welcome{padding:56px 48px}
+#welcome>*{width:min(880px,100%);margin-left:auto;margin-right:auto}
+#welcome .sub{margin-top:0}
+.cards{margin-left:auto;margin-right:auto}
+#welcome h1{font-size:32px;margin-left:auto;margin-right:auto}
+#welcome .steps{margin-left:auto;margin-right:auto}
+.card{background:var(--card);border-radius:16px;padding:20px;box-shadow:var(--shadow-sm)}
+.card:hover{border-color:var(--border-strong);transform:translateY(-2px);box-shadow:0 8px 24px rgba(60,45,25,.10)}
+.card b{font-size:15px}
+.steps{background:var(--card);border-radius:16px;box-shadow:var(--shadow-sm);max-width:880px}
+.panel{background:var(--side);padding:18px;gap:14px}
+.panel h3{font-size:15px}
+input[type=text],select,textarea{background:var(--card);color:var(--text);border-radius:10px}
+button{border-radius:10px;background:var(--card)}
+button:hover{background:var(--hover);border-color:var(--border-strong)}
+button.primary{background:var(--text);color:var(--bg);border-color:var(--text)}
+button.primary:hover{opacity:.88;background:var(--text)}
+#stage,#hStage{background:var(--stage);margin:12px;border-radius:16px;border:1px solid var(--border)}
+#wrap,#hWrap{border-radius:10px;overflow:hidden}
+footer{background:var(--side);padding:0 16px}
+#info,#warn{border-radius:12px}
+#themeBtn{width:34px;padding:0;display:grid;place-items:center}
+#themeBtn svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round}
+/* 设置弹窗:居中卡片+遮罩,Esc/点遮罩关闭 */
+#settings.on{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;
+background:rgba(30,24,18,.42);padding:24px;animation:fadeIn 180ms var(--ease)}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+#settings .sheet{background:var(--bg);border:1px solid var(--border);border-radius:20px;box-shadow:var(--shadow);
+width:min(680px,94vw);max-height:88vh;overflow-y:auto;padding:28px;animation:sheetIn 240ms var(--ease)}
+@keyframes sheetIn{from{opacity:0;transform:translateY(10px) scale(.99)}to{opacity:1;transform:none}}
+#settings .sheet h1{font-size:20px}
+.seg{display:flex;gap:4px;background:var(--hover);border-radius:10px;padding:3px;width:fit-content}
+.seg button{border:0;background:transparent;color:var(--muted);border-radius:8px}
+.seg button.on{background:var(--card);color:var(--text);font-weight:600;box-shadow:var(--shadow-sm)}
+#busy{background:var(--sel);height:3px;border-radius:99px}
+@media(max-width:900px){#tabs{display:none}}
 </style></head><body>
 <header>
 <button id="sbBtn" title="折叠侧栏 Ctrl+B" aria-label="折叠侧栏">☰</button>
-<div class="logo">摹</div><b>摹字 MoType</b><span class="ver">V2.1 · 构建43</span>
+<div class="logo">摹</div><b>摹字 MoType</b><span class="ver">V2.1 · 构建44</span>
 <div id="tabs" role="tablist"><button id="tabWelcome" class="on" role="tab">欢迎</button><button id="tabEditor" role="tab">文字替换</button><button id="tabHand" role="tab">手写字</button></div>
 <div class="sp"></div>
+<button id="themeBtn" title="浅色 / 深色" aria-label="切换浅深色"></button>
 <button id="openBtn">打开图片 / PDF</button>
 <button id="saveBtn" class="primary" disabled>导出</button>
 <input type="file" id="file" hidden accept="image/*,.pdf,.tif,.tiff,.bmp,.webp,.gif,.tga,.ico,.pnm,.hdr">
@@ -338,8 +404,9 @@ footer .sp{flex:1}
 <div style="font-size:11px;color:var(--muted);line-height:1.7">缩放：按住 Ctrl 滚轮无极缩放 · 空格+拖拽平移 · 左键拖框选位置（自动贴横线/方格）</div>
 </div>
 </section>
-<section id="settings" style="flex-direction:column;overflow-y:auto;overflow-x:hidden;padding:var(--sp-6) var(--sp-7)">
-<h1 style="font-size:var(--fs-xl);margin:0 0 18px">设置</h1>
+<section id="settings"><div class="sheet" role="dialog" aria-modal="true" aria-label="设置">
+<div style="display:flex;align-items:center;justify-content:space-between"><h1 style="margin:0 0 18px">设置</h1><button id="settingsClose" aria-label="关闭设置">✕</button></div>
+<div class="steps" style="margin-bottom:14px"><b>外观</b><br><div class="seg" id="themeSeg" style="margin-top:8px"><button data-theme-set="auto">跟随系统</button><button data-theme-set="light">浅色</button><button data-theme-set="dark">深色</button></div></div>
 <div class="steps" style="margin-bottom:14px"><b>默认已调好，打开就能用</b><br>
 <span style="font-size:var(--fs-sm);color:var(--muted)">加速和质量自动按本机选，导出原图质量并去掉定位信息，手写默认贴线、字底齐平。下面只在想手动改时再动。</span><br>
 <button id="resetDefaults" style="margin-top:8px">恢复推荐默认</button></div>
@@ -370,7 +437,7 @@ footer .sp{flex:1}
 <button id="reWelcome">重新查看欢迎页 / 新手引导</button>
 <button id="resetWelcome">下次启动再显示欢迎页</button>
 <div style="font-size:var(--fs-sm);color:var(--muted)">欢迎页只在首次启动显示，之后直接进编辑页；覆盖升级保留已看标记。</div></div>
-</section>
+</div></section>
 </main>
 <footer><span id="stFile">未打开文件</span><span id="stSize"></span><span id="stAccel">加速：检测中</span><span id="stQuality">质量档：检测中</span><span class="sp"></span><span id="stMsg" aria-live="polite">就绪</span></footer>
 <div id="drop">松手打开文件</div>
@@ -1146,4 +1213,35 @@ applyZoom();detectAccel().then(()=>tierCheck(window.__gpuName||''));toast('已�
 $('reWelcome').onclick=()=>go('welcome');
 $('resetWelcome').onclick=()=>{try{localStorage.removeItem(WELCOME_KEY);}catch(e){}toast('下次启动将显示欢迎页');};
 if(welcomed){go('editor');}else{go('welcome');}
+</script><script>
+// 构建44 Muse式:主题(跟随系统/浅/深)+侧栏图标+设置弹窗
+(function(){
+const icons={navWelcome:'<path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/>',
+navEditor:'<path d="M5 20h14M7 16l9.5-9.5a2.1 2.1 0 0 1 3 3L10 19l-4 1z"/>',
+navHand:'<path d="M4 18c4-1 5-9 8-9s2 6 4 6 3-4 4-5"/><path d="M4 21h16"/>',
+navHelp:'<circle cx="12" cy="12" r="9"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12v1M12 16.5v.5"/>',
+navSettings:'<circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>'};
+for(const[id,d]of Object.entries(icons)){const el=$(id);if(el)el.insertAdjacentHTML('afterbegin','<svg viewBox="0 0 24 24" aria-hidden="true">'+d+'</svg>');}
+const mq=matchMedia('(prefers-color-scheme: dark)');
+let pref='auto';try{pref=localStorage.getItem('motype.theme')||'auto';}catch(e){}
+function applyTheme(){
+  const dark=pref==='dark'||(pref==='auto'&&mq.matches);
+  document.documentElement.dataset.theme=dark?'dark':'light';
+  $('themeBtn').innerHTML='<svg viewBox="0 0 24 24">'+(dark
+    ?'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/>'
+    :'<path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/>')+'</svg>';
+  document.querySelectorAll('[data-theme-set]').forEach(b=>b.classList.toggle('on',b.dataset.themeSet===pref));
+}
+function setTheme(v){pref=v;try{localStorage.setItem('motype.theme',v);}catch(e){}applyTheme();}
+$('themeBtn').onclick=()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark');
+document.querySelectorAll('[data-theme-set]').forEach(b=>b.onclick=()=>setTheme(b.dataset.themeSet));
+mq.addEventListener&&mq.addEventListener('change',applyTheme);
+applyTheme();
+let lastPage='welcome';
+const _go=go;
+go=function(w){if(w!=='settings')lastPage=w;_go(w);};
+$('settingsClose').onclick=()=>go(lastPage);
+$('settings').addEventListener('click',e=>{if(e.target.id==='settings')go(lastPage);});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&$('settings').classList.contains('on'))go(lastPage);});
+})();
 </script></body></html>
