@@ -444,7 +444,7 @@ pub fn ocr_decode(cell: &[f32]) -> Result<OcrDecode, String> {
         agree, second: ocr_vocab_char(idx[1]).unwrap_or('?'),
     })
 }
-/// 标红放行策略(构建42,Noah原则:宁误红不漏检):
+/// 标红放行策略(构建42,原则:宁误红不漏检):
 /// 双引擎同字互证才降误红——PP-OCR字与OCR80独立解码字相同,
 /// 且PP置信够、集成一致或置信边距够,才放行;任一不一致必红。
 /// 词表外字:OCR80解不出,只有PP置信极高(>=0.99)才放行,其余标红。

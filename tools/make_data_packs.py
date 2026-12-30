@@ -16,7 +16,7 @@ def sha256(path):
     return h.hexdigest()
 
 manifest = {"version": "2.1.0", "build": 43,
-            "base_url": "https://github.com/NoahWorks/ScanText/releases/download/v2.1.0/",
+            "base_url": "https://github.com/
             "packs": []}
 for sub, pack_name in PACKS:
     src_dir = os.path.join(SRC, sub)

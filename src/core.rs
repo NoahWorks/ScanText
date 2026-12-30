@@ -3418,7 +3418,7 @@ pub fn handle(req: &str, body: &str) -> (String, String) {
             Err(e) => err_json(&e),
         };
     }
-    // PDF多页扫描查验(Noah令):逐页分行OCR,逐字置信度,
+    // PDF多页扫描查验:逐页分行OCR,逐字置信度,
     // 把握不准(conf<阈值)前端标红,点击定位原图高亮修正回填
     if req.starts_with("POST /api/pdf-scan") {
         let pdf = b64_decode(&json_str(body, "pdf"));
